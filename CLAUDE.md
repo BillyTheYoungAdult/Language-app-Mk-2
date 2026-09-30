@@ -1,0 +1,149 @@
+# CLAUDE.md
+
+Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
+
+**Status:** step 0 done (counter app runs on the phone), no app code yet. Next: roadmap step 1.
+
+## What we're building
+
+A hands-free vocabulary trainer for Android that works like a tape player. It plays a prompt, I answer out loud, it plays the answer, and I grade myself with my headphone buttons. FSRS spaced repetition decides when each card comes back.
+
+- The MVP runs on audio files that I record or find online (a separate "admin"/content-creator role may come later).
+- Single local user: no accounts, no backend. Sessions work fully offline.
+- Android only. iOS is out of scope for now.
+
+## Working with me
+
+- I'm new to Dart and Flutter but know Python. Explain new Dart/Flutter concepts briefly, with a Python analogy where one fits, and explain the why behind design choices.
+- Work in small steps that each run on my phone, and tell me exactly how to test each one on the device.
+- Propose a plan before multi-file changes. Ask before adding a package.
+- No emulator (my laptop can't run one). I test on a physical Android phone (Unihertz Jelly Star) over wireless debugging.
+- I usually run the app myself (F5 or `flutter run`) for hot reload. Check your own work with `flutter analyze` and `flutter test`.
+
+## Commands
+
+Run these from `vocab_trainer/` (the Flutter project sits one level below the repo root).
+
+- `flutter devices`: check the phone is connected
+- `flutter run`: build and run on the phone
+- `flutter analyze`: static checks, keep clean
+- `flutter test`: unit tests, run on the laptop
+- `flutter pub add <package>`: add a dependency (check pub.dev for the current version)
+
+## Terminology
+
+- **Card**: one prompt/answer pair of audio files (a word or a phrase). Always say "card".
+- **Session**: one listening run through the day's queue.
+- **Command**: an abstract input to the player (`PlayPause`, `Replay`, `Grade`).
+- **Command source**: anything that produces commands (buttons, voice, later an AI grader).
+- **Review**: one graded attempt at a card, stored as a row in `reviews`.
+
+## Session player (state machine)
+
+| State | Play/pause | Volume up | Volume down |
+|---|---|---|---|
+| Prompt playing | Pause/resume | Ignored | Ignored |
+| Your turn to answer | Play the answer | Ignored | Ignored |
+| Answer has played | Replay the answer | Correct, next card | Wrong, next card |
+
+- While the answer audio is playing, play/pause pauses/resumes it.
+- A double-press of play/pause replays the whole card.
+- Grades only count once the answer has played, so stray presses do nothing.
+- Auto-play (ON by default): "your turn" is a countdown (default 4 s, adjustable), then the answer plays. Pressing play skips the wait.
+- Android sends headset buttons to the active media session, so a session must hold an `audio_service` media session (playing or paused) to receive them.
+
+## Architecture
+
+Three roles, kept strictly separate:
+
+```dart
+sealed class Command {}
+class PlayPause extends Command {}
+class Replay extends Command {}
+class Grade extends Command {
+  final Rating rating;    // from package:fsrs
+  final InputMethod via;  // which input produced the grade
+  Grade(this.rating, this.via);
+}
+enum InputMethod { button, voice, ai }
+
+abstract class CommandSource {
+  Stream<Command> get commands;
+}
+```
+
+1. **Command sources** turn raw signals into commands. They know nothing about the session.
+2. **Commands** are plain data. They don't do anything.
+3. **One handler**: `SessionController.handle(Command)` owns all session state and uses an exhaustive `switch`. All active sources are merged into one stream (`StreamGroup.merge` from package:async).
+
+- Cards arrive through a `CardSource` abstraction in the same way: file import now, in-app recording and AI-generated lists later.
+- Keep `SessionController` and scheduling in pure Dart, with audio playback behind a small interface, so they can be unit-tested with fake sources and a fake player.
+- Build the microphone layer once (with voice commands). The pronunciation grader reuses it later.
+
+## Data model
+
+- **decks** (proposed): id, name, language_code. One import = one deck.
+- **cards**: id, deck_id, prompt_audio_path, answer_audio_path, prompt_text (nullable), answer_text (nullable), language_code (BCP-47, e.g. `fr-FR`), source (`import` | `recorded` | `ai`), FSRS state, created_at.
+- **reviews**: id, card_id, rating, reviewed_at, input_method, ai_score (nullable, future). One card has many reviews. Never store history as a list inside a card.
+- Log every review from day one. It powers the per-card history strip, later FSRS parameter optimisation, and checking AI grades against mine.
+- Keep the text fields even though imported cards leave them blank: AI TTS and pronunciation grading need them.
+- Copy imported audio into the app's documents directory (`path_provider`) and store paths relative to it.
+
+## Scheduling
+
+- FSRS via the `fsrs` package: correct → `Rating.good`, wrong → `Rating.again`. The AI grader may later use all four ratings.
+- Desired retention 0.9 and the default learning steps (1 min, 10 min), so failed cards come back within the same session.
+- Daily queue: due cards first, then a capped number of new cards (a setting; start at 10).
+
+## Controls and the first-run setup wizard
+
+The setup wizard is also the hardware probe. It listens on every channel at once and records which one catches each press:
+
+1. Media button events via `audio_service` (single, double and triple presses)
+2. Remote-volume callbacks (`RemoteAndroidPlaybackInfo` + `androidAdjustRemoteVolume`)
+3. System volume level changes (fallback: read the direction, then restore the level)
+4. Key events while the app is in the foreground
+
+- Build it first as a debug screen with a scrolling log. It must play audio (e.g. a quiet looping clip) while testing so it holds the media session. Test with the screen on and locked, with each pair of headphones.
+- Then wrap it in friendly prompts ("press volume up now") that save whichever channel responds as the mapping.
+- Remote volume side effect: the hardware volume keys stop changing loudness during a session, so loudness is set beforehand or in-app.
+- Many Bluetooth headphones handle volume internally and may bypass remote volume. The wizard detects this and offers fallbacks.
+- Open question: the multi-press fallback (double/triple press) clashes with double-press = replay. Decide after the hardware test.
+
+## Phase 2: voice commands
+
+- Vosk in grammar mode, listening only for the user's chosen command words. Several community Flutter forks exist; pick the best-maintained one at the time.
+- Enrolment (in the setup wizard): say each word 3 times. Check each is recognised and no two are confused, calibrate strictness, and suggest another word if one fails.
+- Command words must be real words in the recogniser's language and unlike anything in the target language.
+- Mic: phone mic by default. The headset mic is opt-in, because on Bluetooth it switches the connection to call mode (mono, call-quality playback). Wired headset mics are fine.
+- Android: RECORD_AUDIO permission. The foreground service must declare the microphone type alongside mediaPlayback (Android 14+ also needs the matching FOREGROUND_SERVICE_* permissions). The green mic indicator will show. Test screen-locked listening early.
+- A later experiment, not first: voice templates (query-by-example keyword spotting).
+
+## Later: AI features (must not require changes to the player or scheduler)
+
+- **AI vocab lists** = a new `CardSource`: prompt → LLM API returns strict JSON (prompt/answer text pairs) → TTS for each text (Azure Neural TTS first choice; Google Cloud TTS or Piper as alternatives) → save audio → insert cards with `source: ai`. All at creation time, so sessions stay offline.
+- **Pronunciation grading** = a new `CommandSource`: during "your turn", record the attempt (voice activity detection finds the end) → send audio + answer_text + language to a pronunciation-assessment API (e.g. Azure Speech) → map the score to an FSRS rating → emit `Grade(rating, InputMethod.ai)`. Time out after a few seconds and emit nothing; the buttons still work.
+- API keys can live in the app while it's personal. Move them behind a small server proxy before any public release.
+
+## Roadmap
+
+- [x] 0. Project runs on the phone (Flutter's default counter app, via wireless debugging)
+- [ ] 1. Controls probe: debug screen logging every button channel, screen on and locked
+- [ ] 2. Data layer + import: folder of audio files + CSV manifest (prompt_file, answer_file, prompt_text, answer_text)
+- [ ] 3. Session player: state machine with play/pause only; background playback via `audio_service` + `just_audio`
+- [ ] 4. Grading via the mapped buttons + review logging
+- [ ] 5. FSRS scheduling, daily queue, settings (auto-play, countdown, new cards per day)
+- [ ] 6. First-run setup wizard (friendly version of the probe)
+- Later: voice commands + mic choice; in-app recording; per-card history strip (green/red lines in chronological order, drawn from `reviews`); AI vocab lists; pronunciation grading
+
+## Planned packages
+
+`audio_service`, `just_audio`, `fsrs`, `sqflite` or `drift` (decide at step 2: sqflite is plain SQL and simpler; drift is typed and handles migrations but needs code generation), `file_picker`, `path_provider`, `async`, `permission_handler`. Later: a Vosk plugin and `record`.
+
+## Audio sources
+
+Lingua Libre (openly licensed word recordings) and Tatoeba (sentence audio). Check licences before sharing the app.
+
+## Maintaining this file
+
+Tick off roadmap steps as they're done. Keep this file under 200 lines; once a section is obvious from the code, trim it. If any of these instructions seem constricting, ask whether you may change them. If any of these instructions become restrictive, please ask for permission to change them. 
