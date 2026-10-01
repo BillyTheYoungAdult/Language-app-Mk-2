@@ -1,12 +1,14 @@
 // The probe's only screen: Start/Stop, the "Capture volume keys" switch, and
-// the scrolling log. It also listens on channels 3 and 4, which don't go
-// through the media session.
+// the scrolling log. Channels 1 and 2 arrive from the app's media session
+// (AppAudioHandler.inputs); channels 3 and 4 are listened to here directly.
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:volume_controller/volume_controller.dart';
 
-import 'probe_audio_handler.dart';
+import '../audio/app_audio_handler.dart';
 import 'probe_log.dart';
 
 /// A `StatefulWidget` is a widget with memory that survives redraws. Flutter
@@ -16,7 +18,7 @@ class ProbeScreen extends StatefulWidget {
   const ProbeScreen({super.key, required this.log, required this.handler});
 
   final ProbeLog log;
-  final ProbeAudioHandler handler;
+  final AppAudioHandler handler;
 
   @override
   State<ProbeScreen> createState() => _ProbeScreenState();
@@ -29,11 +31,17 @@ class _ProbeScreenState extends State<ProbeScreen> {
   /// The last system volume seen, so a change can be logged as up or down.
   double? _lastSystemVolume;
 
+  /// Our subscription to the media session's raw inputs (channels 1 and 2).
+  late final StreamSubscription<RawInput> _inputs;
+
   // initState and dispose are the widget's setup and teardown, like
   // __enter__ and __exit__ of a Python context manager.
   @override
   void initState() {
     super.initState();
+
+    // Channels 1 and 2: everything the media session receives.
+    _inputs = widget.handler.inputs.listen(_onMediaInput);
 
     // Channel 4: every key event Flutter sees while the app is on screen.
     HardwareKeyboard.instance.addHandler(_onKeyEvent);
@@ -45,11 +53,22 @@ class _ProbeScreenState extends State<ProbeScreen> {
 
   @override
   void dispose() {
+    _inputs.cancel();
     HardwareKeyboard.instance.removeHandler(_onKeyEvent);
     VolumeController.instance.removeListener();
     // Leaving the probe screen stops the tick and releases the media session.
-    if (widget.handler.isRunning) widget.handler.stopProbe();
+    if (_running) widget.handler.deactivate();
     super.dispose();
+  }
+
+  /// A `switch` over a sealed class: the compiler checks every kind of
+  /// RawInput is handled, like an exhaustive `match` in Python.
+  void _onMediaInput(RawInput input) {
+    final channel = switch (input) {
+      MediaInput() => ProbeChannel.mediaButton,
+      RemoteVolumeAdjust() || RemoteVolumeSet() => ProbeChannel.remoteVolume,
+    };
+    widget.log.add(channel, input.label);
   }
 
   /// Returning false means "not handled", so Android still does its normal
@@ -74,10 +93,20 @@ class _ProbeScreenState extends State<ProbeScreen> {
   }
 
   Future<void> _toggleRunning() async {
+    final handler = widget.handler;
     if (_running) {
-      await widget.handler.stopProbe();
+      await handler.deactivate();
+      widget.log.add(ProbeChannel.info, 'probe stopped');
     } else {
-      await widget.handler.startProbe(captureVolumeKeys: _captureVolumeKeys);
+      // Claim the media session and loop the quiet tick, so Android routes
+      // headphone buttons here, even with the screen locked.
+      handler.activate(
+        title: 'Controls probe',
+        captureVolumeKeys: _captureVolumeKeys,
+      );
+      await handler.loopAsset('assets/probe_tone.wav');
+      widget.log.add(ProbeChannel.info,
+          'probe started, capture volume keys ${_captureVolumeKeys ? 'ON' : 'OFF'}');
     }
     // setState tells Flutter this widget's data changed, so it redraws.
     setState(() => _running = !_running);

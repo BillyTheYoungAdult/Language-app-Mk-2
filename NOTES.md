@@ -129,3 +129,57 @@ Since Android 11, apps can't read other apps' folders by path. Instead you choos
 - **Transactions:** all of a deck's cards are saved inside one transaction, so either every card is saved or none is, as with `with conn:` in Python's sqlite3.
 - **Nullable types:** `String?` means "a string or null", like `Optional[str]` in Python, but Dart checks it at compile time. That's how `promptText` can be blank without risking a crash.
 - **Gotcha: `=>` returns its expression.** `setState(() => _decks = loadDecks())` *returns* the Future it assigns, and `setState` refuses callbacks that return a Future, so the screen didn't redraw after an import. That was the step 2 bug. Use braces when the assignment is a Future: `setState(() { _decks = loadDecks(); });`. `test/ui/decks_screen_test.dart` guards against it coming back.
+
+## Step 3: the session player
+
+### What it does
+
+**Start session** on a deck plays its cards like a tape player: prompt, a 4-second "your turn" countdown, then the answer. It keeps going with the screen locked, and the lock screen shows "Card 3 of 12".
+
+Play/pause (on screen or on the headphones) does what the table in `CLAUDE.md` says:
+
+| When | Play/pause |
+|---|---|
+| Prompt playing | Pause, press again to resume |
+| Your turn (countdown) | Play the answer now |
+| Answer playing | Pause, press again to resume |
+| Answer has played | Replay the answer |
+
+- **Replay card** starts the card again from its prompt.
+- **Next** moves to the next card. Next is temporary: in step 4, grading (volume up/down) moves you on instead. The headphone "next" signal (your Bluetooth left double-press) also means Next for now.
+- **Temporary settings:** cards play in import order, and the countdown is fixed at 4 seconds with auto-play on. Step 5 replaces these with the FSRS daily queue and settings.
+
+### How the pieces fit together
+
+```
+on-screen buttons ──► ScreenCommandSource ───────┐
+                                                 ├─ merged ─► SessionController.handle(command)
+headphones ─► AppAudioHandler.inputs             │                │
+              ─► MediaButtonCommandSource ───────┘                ▼
+                                                  SessionAudio (plays through AppAudioHandler)
+```
+
+- **Command sources** only translate signals into commands (`PlayPause`, `Replay`, `Next`). They know nothing about the session.
+- **`SessionController`** is the only thing that knows the session state. Every command from every source goes through its `handle`, which decides what the command means right now.
+- **`AppAudioHandler`** is the app's single media session (`audio_service` allows only one). It plays audio and reports raw button signals, and both the probe and the session listen to it. It reports "playing" for the whole session, even during the silent countdown or a pause. If it reported "paused", Android could stop the background service and the session could die with the screen locked.
+
+### The files
+
+| File | What it does |
+|---|---|
+| `lib/audio/app_audio_handler.dart` | The shared media session: plays files, loops the probe's tick, reports raw inputs (`MediaInput`, `RemoteVolumeAdjust`, ...). Replaces the probe-only handler. |
+| `lib/session/commands.dart` | The `Command` types and the `CommandSource` interface. |
+| `lib/session/command_sources.dart` | On-screen buttons and headphone buttons as command sources. The headphone mapping is fixed until step 6's "Customise buttons". |
+| `lib/session/session_audio.dart` | The small audio interface the controller uses, and its real implementation. |
+| `lib/session/session_controller.dart` | The state machine. Pure Dart, so it is tested on the laptop. |
+| `lib/ui/session_screen.dart` | The session screen. It wires sources, controller and audio together and shows the state. |
+| `test/session/session_controller_test.dart` | Every row of the state table, with a fake player and a countdown the test ticks by hand. |
+| `test/session/command_sources_test.dart` | Signals and presses become the right commands. |
+
+### Dart and Flutter ideas used in step 3
+
+- **Sealed classes and exhaustive `switch`:** `Command` is `sealed`, so the compiler knows every kind of command and refuses to build if `handle` misses one. When `Grade` is added in step 4, the compiler will point at every place that needs updating. Python's `match` has no such check.
+- **Pattern matching:** `MediaInput(signal: MediaSignal.play || MediaSignal.pause) => const PlayPause()` matches the *shape* of a value, like a `case` in Python's `match`.
+- **Streams:** a `Stream` is a sequence of events over time, like an async generator in Python. `StreamGroup.merge` combines several into one, which is how all command sources reach the single handler.
+- **Dependency injection for tests:** the controller takes its audio and its timer as constructor arguments. The app passes real ones; tests pass fakes, so a 4-second countdown is tested instantly. In Python you'd do the same, or reach for `unittest.mock`.
+- **Private named parameters:** `required this._audio` fills a private field, while callers still write `audio:`.

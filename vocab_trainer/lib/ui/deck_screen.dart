@@ -10,11 +10,21 @@ import 'package:path/path.dart' as p;
 import '../data/deck_library.dart';
 import '../data/models.dart';
 
+/// Builds the session screen for a deck. Passed down from main.dart, so the
+/// deck screens don't need to know about the audio handler.
+typedef SessionBuilder = Widget Function(Deck deck, List<VocabCard> cards);
+
 class DeckScreen extends StatefulWidget {
-  const DeckScreen({super.key, required this.library, required this.deck});
+  const DeckScreen({
+    super.key,
+    required this.library,
+    required this.deck,
+    required this.buildSession,
+  });
 
   final DeckLibrary library;
   final Deck deck;
+  final SessionBuilder buildSession;
 
   @override
   State<DeckScreen> createState() => _DeckScreenState();
@@ -43,6 +53,14 @@ class _DeckScreenState extends State<DeckScreen> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('Couldn\'t play: $e')));
     }
+  }
+
+  Future<void> _startSession(List<VocabCard> cards) async {
+    await _player.stop(); // Don't let a preview overlap the session.
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => widget.buildSession(widget.deck, cards),
+    ));
   }
 
   Future<void> _confirmDelete() async {
@@ -90,12 +108,20 @@ class _DeckScreenState extends State<DeckScreen> {
             return const Center(child: CircularProgressIndicator());
           }
           return ListView.separated(
-            itemCount: cards.length,
+            // One extra item at the top: the Start session button.
+            itemCount: cards.length + 1,
             separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (context, i) => _CardTile(
-              card: cards[i],
-              onPlay: _play,
-            ),
+            itemBuilder: (context, i) => i == 0
+                ? Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: FilledButton.icon(
+                      icon: const Icon(Icons.play_circle_outline),
+                      label: const Text('Start session'),
+                      onPressed:
+                          cards.isEmpty ? null : () => _startSession(cards),
+                    ),
+                  )
+                : _CardTile(card: cards[i - 1], onPlay: _play),
           );
         },
       ),

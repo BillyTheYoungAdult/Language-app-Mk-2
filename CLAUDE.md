@@ -2,7 +2,7 @@
 
 Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
 
-**Status:** steps 0–2 done (controls probe in `lib/probe/`; decks, import and storage in `lib/data/`, `lib/import/`, `lib/ui/`). Next: roadmap step 3.
+**Status:** steps 0–3 done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player in `lib/session/` + `lib/audio/`; screens in `lib/ui/`). Next: roadmap step 4. Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
 
 ## What we're building
 
@@ -135,7 +135,7 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
 - [x] 0. Project runs on the phone (Flutter's default counter app, via wireless debugging)
 - [x] 1. Controls probe: debug screen logging every button channel, screen on and locked
 - [x] 2. Data layer + import: folder of audio files + CSV manifest (prompt_file, answer_file, prompt_text, answer_text)
-- [ ] 3. Session player: state machine with play/pause only; background playback via `audio_service` + `just_audio`
+- [x] 3. Session player: state machine with play/pause only; background playback via `audio_service` + `just_audio`
 - [ ] 4. Grading via the mapped buttons + review logging
 - [ ] 5. FSRS scheduling, daily queue, settings (auto-play, countdown, new cards per day)
 - [ ] 6. "Customise buttons" wizard (default mapping + press-to-assign, built on the probe's listeners)

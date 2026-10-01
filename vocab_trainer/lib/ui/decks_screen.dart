@@ -13,13 +13,16 @@ class DecksScreen extends StatefulWidget {
     super.key,
     required this.library,
     required this.buildProbe,
+    required this.buildSession,
   });
 
   final DeckLibrary library;
 
-  /// Builds the controls probe screen. Passed in from main.dart, so this
-  /// screen doesn't need to know about the probe's audio handler.
+  /// Builds the controls probe and session screens. Passed in from
+  /// main.dart, so the deck screens don't need to know about the audio
+  /// handler.
   final WidgetBuilder buildProbe;
+  final SessionBuilder buildSession;
 
   @override
   State<DecksScreen> createState() => _DecksScreenState();
@@ -48,7 +51,11 @@ class _DecksScreenState extends State<DecksScreen> {
 
   Future<void> _openDeck(Deck deck) async {
     await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => DeckScreen(library: widget.library, deck: deck),
+      builder: (_) => DeckScreen(
+        library: widget.library,
+        deck: deck,
+        buildSession: widget.buildSession,
+      ),
     ));
     _reload(); // The deck may have been deleted.
   }

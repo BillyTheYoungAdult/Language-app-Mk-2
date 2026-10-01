@@ -5,13 +5,14 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'audio/app_audio_handler.dart';
 import 'data/card_store.dart';
 import 'data/database.dart';
 import 'data/deck_library.dart';
-import 'probe/probe_audio_handler.dart';
 import 'probe/probe_log.dart';
 import 'probe/probe_screen.dart';
 import 'ui/decks_screen.dart';
+import 'ui/session_screen.dart';
 
 // `async` + `await` work as in Python's asyncio. main() waits for the audio
 // service and the database before drawing anything.
@@ -19,15 +20,13 @@ Future<void> main() async {
   // Needed before any plugin is used ahead of runApp().
   WidgetsFlutterBinding.ensureInitialized();
 
-  final log = ProbeLog();
-
-  // Starts audio_service and creates the one handler the whole app uses.
-  // Must happen exactly once, at startup.
+  // Starts audio_service and creates the app's one audio handler, shared by
+  // the probe and the session player. Must happen exactly once, at startup.
   final handler = await AudioService.init(
-    builder: () => ProbeAudioHandler(log),
+    builder: AppAudioHandler.new,
     config: const AudioServiceConfig(
-      androidNotificationChannelId: 'com.will.vocab_trainer.probe',
-      androidNotificationChannelName: 'Controls probe',
+      androidNotificationChannelId: 'com.will.vocab_trainer.playback',
+      androidNotificationChannelName: 'Playback',
     ),
   );
 
@@ -38,20 +37,22 @@ Future<void> main() async {
     root: await getApplicationDocumentsDirectory(),
   );
 
-  runApp(VocabTrainerApp(log: log, handler: handler, library: library));
+  runApp(VocabTrainerApp(handler: handler, library: library, log: ProbeLog()));
 }
 
 class VocabTrainerApp extends StatelessWidget {
   const VocabTrainerApp({
     super.key,
-    required this.log,
     required this.handler,
     required this.library,
+    required this.log,
   });
 
-  final ProbeLog log;
-  final ProbeAudioHandler handler;
+  final AppAudioHandler handler;
   final DeckLibrary library;
+
+  /// The probe's log. Kept here so it survives leaving the probe screen.
+  final ProbeLog log;
 
   @override
   Widget build(BuildContext context) {
@@ -61,6 +62,12 @@ class VocabTrainerApp extends StatelessWidget {
       home: DecksScreen(
         library: library,
         buildProbe: (_) => ProbeScreen(log: log, handler: handler),
+        buildSession: (deck, cards) => SessionScreen(
+          deck: deck,
+          cards: cards,
+          library: library,
+          handler: handler,
+        ),
       ),
     );
   }

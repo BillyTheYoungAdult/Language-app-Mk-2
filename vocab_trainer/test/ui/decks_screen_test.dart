@@ -35,7 +35,11 @@ void main() {
     }
 
     await tester.pumpWidget(MaterialApp(
-      home: DecksScreen(library: library, buildProbe: (_) => const Text('')),
+      home: DecksScreen(
+        library: library,
+        buildProbe: (_) => const Text(''),
+        buildSession: (_, _) => const Text(''),
+      ),
     ));
     await settle();
     expect(find.text('No decks yet. Tap Import.'), findsOneWidget);

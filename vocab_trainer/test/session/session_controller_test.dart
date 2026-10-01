@@ -1,0 +1,243 @@
+// Tests every row of the session state table (see session_controller.dart),
+// using a fake player and a countdown timer the test ticks by hand.
+
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vocab_trainer/data/models.dart';
+import 'package:vocab_trainer/session/commands.dart';
+import 'package:vocab_trainer/session/session_audio.dart';
+import 'package:vocab_trainer/session/session_controller.dart';
+
+/// Records what the controller asked it to do, and lets the test say "the
+/// clip just finished" with [finish].
+class FakeAudio implements SessionAudio {
+  final calls = <String>[];
+  // sync: true delivers events immediately, so tests don't need to wait.
+  final _finished = StreamController<void>.broadcast(sync: true);
+
+  void finish() => _finished.add(null);
+
+  @override
+  Stream<void> get finished => _finished.stream;
+
+  @override
+  Future<void> play(String path) async => calls.add('play $path');
+
+  @override
+  Future<void> pause() async => calls.add('pause');
+
+  @override
+  Future<void> resume() async => calls.add('resume');
+
+  @override
+  Future<void> stop() async => calls.add('stop');
+}
+
+/// A repeating timer that only ticks when the test calls [fire].
+class FakeTimer implements Timer {
+  FakeTimer(this._onTick);
+
+  final void Function(Timer) _onTick;
+  bool _active = true;
+  int _ticks = 0;
+
+  void fire() {
+    if (!_active) return;
+    _ticks++;
+    _onTick(this);
+  }
+
+  @override
+  void cancel() => _active = false;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => _ticks;
+}
+
+VocabCard card(int n) => VocabCard(
+      id: n,
+      deckId: 1,
+      promptAudioPath: 'p$n',
+      answerAudioPath: 'a$n',
+      promptText: null,
+      answerText: null,
+      languageCode: 'fr-FR',
+      origin: CardOrigin.imported,
+      createdAt: DateTime(2026),
+    );
+
+void main() {
+  late FakeAudio audio;
+  FakeTimer? timer;
+
+  setUp(() {
+    audio = FakeAudio();
+    timer = null;
+  });
+
+  SessionController make({int cards = 2, bool autoPlay = true}) =>
+      SessionController(
+        cards: [for (var n = 1; n <= cards; n++) card(n)],
+        audio: audio,
+        resolvePath: (relative) => relative,
+        autoPlay: autoPlay,
+        periodicTimer: (_, onTick) => timer = FakeTimer(onTick),
+      );
+
+  /// Starts a session and plays card 1's prompt to its end.
+  Future<SessionController> atYourTurn() async {
+    final c = make();
+    await c.start();
+    audio.finish();
+    return c;
+  }
+
+  /// ...then skips to the answer and plays it to its end.
+  Future<SessionController> atAnswerPlayed() async {
+    final c = await atYourTurn();
+    await c.handle(const PlayPause());
+    audio.finish();
+    return c;
+  }
+
+  test('start plays the first prompt', () async {
+    final c = make();
+    await c.start();
+
+    expect(c.phase, SessionPhase.promptPlaying);
+    expect(audio.calls, ['play p1']);
+  });
+
+  test('prompt playing: play/pause pauses, then resumes', () async {
+    final c = make();
+    await c.start();
+
+    await c.handle(const PlayPause());
+    expect(c.phase, SessionPhase.promptPaused);
+
+    await c.handle(const PlayPause());
+    expect(c.phase, SessionPhase.promptPlaying);
+    expect(audio.calls, ['play p1', 'pause', 'resume']);
+  });
+
+  test('prompt ends: your turn counts down, then the answer plays', () async {
+    final c = await atYourTurn();
+    expect(c.phase, SessionPhase.yourTurn);
+    expect(c.countdownRemaining, 4);
+
+    timer!.fire();
+    timer!.fire();
+    timer!.fire();
+    expect(c.countdownRemaining, 1);
+    expect(c.phase, SessionPhase.yourTurn);
+
+    timer!.fire();
+    expect(c.phase, SessionPhase.answerPlaying);
+    expect(c.countdownRemaining, isNull);
+    expect(audio.calls.last, 'play a1');
+  });
+
+  test('your turn: play/pause plays the answer at once', () async {
+    final c = await atYourTurn();
+
+    await c.handle(const PlayPause());
+
+    expect(c.phase, SessionPhase.answerPlaying);
+    expect(audio.calls.last, 'play a1');
+    expect(timer!.isActive, isFalse); // The countdown was cancelled.
+  });
+
+  test('answer playing: play/pause pauses, then resumes', () async {
+    final c = await atYourTurn();
+    await c.handle(const PlayPause());
+
+    await c.handle(const PlayPause());
+    expect(c.phase, SessionPhase.answerPaused);
+
+    await c.handle(const PlayPause());
+    expect(c.phase, SessionPhase.answerPlaying);
+    expect(audio.calls.sublist(audio.calls.length - 2), ['pause', 'resume']);
+  });
+
+  test('answer played: play/pause replays the answer', () async {
+    final c = await atAnswerPlayed();
+    expect(c.phase, SessionPhase.answerPlayed);
+
+    await c.handle(const PlayPause());
+
+    expect(c.phase, SessionPhase.answerPlaying);
+    expect(audio.calls.last, 'play a1');
+  });
+
+  test('replay restarts the card from its prompt', () async {
+    final c = await atYourTurn();
+
+    await c.handle(const Replay());
+
+    expect(c.phase, SessionPhase.promptPlaying);
+    expect(c.cardIndex, 0);
+    expect(audio.calls.last, 'play p1');
+    expect(timer!.isActive, isFalse);
+  });
+
+  test('next moves on, and finishes after the last card', () async {
+    final c = await atAnswerPlayed();
+
+    await c.handle(const Next());
+    expect(c.cardIndex, 1);
+    expect(c.phase, SessionPhase.promptPlaying);
+    expect(audio.calls.last, 'play p2');
+
+    await c.handle(const Next());
+    expect(c.phase, SessionPhase.finished);
+    expect(c.currentCard, isNull);
+    expect(audio.calls.last, 'stop');
+  });
+
+  test('a finished session ignores commands', () async {
+    final c = make(cards: 1);
+    await c.start();
+    await c.handle(const Next());
+    final callsBefore = List.of(audio.calls);
+
+    await c.handle(const PlayPause());
+    await c.handle(const Replay());
+    await c.handle(const Next());
+
+    expect(c.phase, SessionPhase.finished);
+    expect(audio.calls, callsBefore);
+  });
+
+  test('with auto-play off, your turn waits for play', () async {
+    final c = make(autoPlay: false);
+    await c.start();
+    audio.finish();
+
+    expect(c.phase, SessionPhase.yourTurn);
+    expect(c.countdownRemaining, isNull);
+    expect(timer, isNull);
+
+    await c.handle(const PlayPause());
+    expect(c.phase, SessionPhase.answerPlaying);
+  });
+
+  test('a late "finished" from an old clip is ignored', () async {
+    final c = await atYourTurn();
+
+    audio.finish();
+
+    expect(c.phase, SessionPhase.yourTurn);
+  });
+
+  test('an empty deck finishes straight away', () async {
+    final c = make(cards: 0);
+    await c.start();
+
+    expect(c.phase, SessionPhase.finished);
+    expect(audio.calls, isEmpty);
+  });
+}
