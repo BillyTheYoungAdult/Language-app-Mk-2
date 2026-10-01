@@ -65,7 +65,7 @@ Results were identical with the screen on and locked.
 | Bluetooth headphones, double-press left | Channel 1: `click next`. |
 | Bluetooth headphones, single, triple, hold | Nothing. The headphones handle these themselves and never tell the phone. |
 
-### Dart and Flutter ideas used here
+### Dart and Flutter ideas used in step 1
 
 - **Widgets** are the building blocks of the screen. A `StatelessWidget` just draws its inputs. A `StatefulWidget` also has memory (a `State` object) that survives redraws, and calling `setState()` tells Flutter to redraw it.
 - **`initState()` / `dispose()`** are a stateful widget's setup and teardown, like `__enter__` and `__exit__` in a Python context manager. The probe starts and stops its listeners there.
@@ -73,3 +73,59 @@ Results were identical with the screen on and locked.
 - **`async` / `await`** work like Python's `asyncio`. A `Future` is Dart's equivalent of an awaitable.
 - **Enums with data:** `ProbeChannel` carries a short label for each value, like a Python `Enum` whose values are tuples.
 - **Overriding:** `ProbeAudioHandler` extends audio_service's `BaseAudioHandler` and replaces methods such as `click()` and `play()`, just like subclassing in Python.
+
+## Step 2: data layer and import
+
+### What it does
+
+The app now opens on a **Decks** screen; the probe is in its ⋮ menu. **Import** lets you pick a folder on the phone that holds audio files plus one `.csv` manifest:
+
+```
+prompt_file,answer_file,prompt_text,answer_text
+hello.mp3,bonjour.mp3,hello,bonjour
+how.mp3,how_fr.mp3,"how are you?","comment ça va ?"
+```
+
+- **Columns:** `prompt_file` and `answer_file` are required; the text columns can be blank or left out. Text containing commas goes in double quotes.
+- **Bad rows:** a row with a missing audio file or a blank file name is skipped and listed after the import. The other rows still import.
+- **Several CSVs:** if the folder holds more than one, name the right one `manifest.csv`.
+- **Excel:** save as "CSV UTF-8" so accents survive.
+
+The audio is **copied** into the app's private storage, so you can delete the original folder afterwards. Tapping a deck lists its cards with ▶ buttons to play each side, and a bin icon deletes the deck.
+
+### Where things are stored
+
+- **Database:** one SQLite file with three tables. `decks` holds the name and language. `cards` holds the audio paths, the text, the language and where the card came from. `reviews` holds one row per graded attempt and stays empty until step 4. Deleting a deck deletes its cards and their reviews automatically (`ON DELETE CASCADE`).
+- **Audio:** in `decks/<deck id>/` inside the app's documents folder. The database stores paths *relative* to that folder (`decks/3/bonjour.mp3`), because Android can move the folder, for example after restoring a backup.
+
+### Why the folder picker works the way it does
+
+Since Android 11, apps can't read other apps' folders by path. Instead you choose a folder in Android's own picker, which gives this app access to that one folder. This is the Storage Access Framework (SAF). Files are then addressed by `content://` links rather than paths, which is why the import uses `saf_util` (list the folder) and `saf_stream` (copy files) instead of ordinary file reading.
+
+### The files
+
+| File | What it does |
+|---|---|
+| `lib/data/database.dart` | Opens the database and creates the tables. `schemaVersion` and `_upgrade` are where future table changes (migrations) go. |
+| `lib/data/models.dart` | `Deck` and `VocabCard`: plain data classes built from database rows. (`VocabCard`, not `Card`, because Flutter already has a `Card` widget.) |
+| `lib/data/card_store.dart` | Every SQL query for decks and cards, so the rest of the app never writes SQL. |
+| `lib/data/deck_library.dart` | Import and delete, keeping the database and the audio files in step. Undoes a half-finished import if something goes wrong. |
+| `lib/import/card_source.dart` | The `CardSource` interface from `CLAUDE.md`: anything that produces cards. Recording and AI lists will be other sources later. |
+| `lib/import/manifest.dart` | Reads the CSV manifest and reports bad rows. |
+| `lib/import/folder_card_source.dart` | The first `CardSource`: matches the manifest's rows to the files in a folder. |
+| `lib/import/saf_folder.dart` | A folder on the phone, reached through Android's picker. |
+| `lib/import/local_folder.dart` | An ordinary folder on disk, so the tests can run the import on the laptop. |
+| `lib/ui/decks_screen.dart` | The home screen: deck list, Import button, probe menu. |
+| `lib/ui/import_screen.dart` | Choose folder, name the deck, set the language, then a summary of what was imported and skipped. |
+| `lib/ui/deck_screen.dart` | One deck's cards with play buttons, and deleting the deck. |
+| `test/import/manifest_test.dart` | CSV parsing: quotes, commas, blank cells, column order, Excel's hidden byte-order mark, bad headers. |
+| `test/data/deck_library_test.dart` | The whole import against a real SQLite database and real files in a temporary folder. |
+
+### Dart and Flutter ideas used in step 2
+
+- **`abstract class`** is like a Python ABC: `CardSource` and `FolderAccess` say what every implementation must provide. That's why the same import code runs on the phone (`SafFolder`) and in tests (`LocalFolder`).
+- **`Future` and `FutureBuilder`:** loading decks takes time, so `store.decks()` returns a `Future` (a value that arrives later). `FutureBuilder` shows a spinner until it does.
+- **Navigation:** `Navigator.push` opens a screen on top of the current one, and `pop` goes back, like a stack of pages. `await`ing the push lets the decks screen refresh when you come back.
+- **Transactions:** all of a deck's cards are saved inside one transaction, so either every card is saved or none is, as with `with conn:` in Python's sqlite3.
+- **Nullable types:** `String?` means "a string or null", like `Optional[str]` in Python, but Dart checks it at compile time. That's how `promptText` can be blank without risking a crash.
+- **Gotcha: `=>` returns its expression.** `setState(() => _decks = loadDecks())` *returns* the Future it assigns, and `setState` refuses callbacks that return a Future, so the screen didn't redraw after an import. That was the step 2 bug. Use braces when the assignment is a Future: `setState(() { _decks = loadDecks(); });`. `test/ui/decks_screen_test.dart` guards against it coming back.

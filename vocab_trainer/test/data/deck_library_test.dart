@@ -1,0 +1,136 @@
+// Tests the whole import on the laptop: a real SQLite database (through
+// sqflite_common_ffi, which runs SQLite on the desktop) and real files in a
+// temporary folder standing in for the phone's shared folder.
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:vocab_trainer/data/card_store.dart';
+import 'package:vocab_trainer/data/database.dart';
+import 'package:vocab_trainer/data/deck_library.dart';
+import 'package:vocab_trainer/data/models.dart';
+import 'package:vocab_trainer/import/card_source.dart';
+import 'package:vocab_trainer/import/folder_card_source.dart';
+import 'package:vocab_trainer/import/local_folder.dart';
+
+void main() {
+  late Directory temp;
+  late Directory sourceDir; // Plays the folder the user picks.
+  late Database db;
+  late DeckLibrary library;
+
+  setUpAll(sqfliteFfiInit);
+
+  setUp(() async {
+    temp = await Directory.systemTemp.createTemp('vocab_trainer_test');
+    sourceDir = await Directory(p.join(temp.path, 'French basics')).create();
+    final root = await Directory(p.join(temp.path, 'app')).create();
+    db = await openAppDatabase(
+      factory: databaseFactoryFfi,
+      path: p.join(temp.path, 'test.db'),
+    );
+    library = DeckLibrary(store: CardStore(db), root: root);
+  });
+
+  tearDown(() async {
+    await db.close();
+    await temp.delete(recursive: true);
+  });
+
+  /// Writes a file into the source folder. Audio content doesn't matter here.
+  void write(String name, String content) =>
+      File(p.join(sourceDir.path, name)).writeAsStringSync(content);
+
+  Future<ImportResult> import() => library.importDeck(
+        name: 'French basics',
+        languageCode: 'fr-FR',
+        source: FolderCardSource(LocalFolder(sourceDir)),
+      );
+
+  test('imports cards, copies audio and stores relative paths', () async {
+    write('deck.csv', 'prompt_file,answer_file,prompt_text,answer_text\n'
+        'hello.mp3,bonjour.mp3,hello,bonjour\n'
+        'cat.mp3,chat.mp3,,\n');
+    for (final name in ['hello.mp3', 'bonjour.mp3', 'cat.mp3', 'chat.mp3']) {
+      write(name, 'audio:$name');
+    }
+
+    final result = await import();
+
+    expect(result.importedCount, 2);
+    expect(result.problems, isEmpty);
+    final decks = await library.store.decks();
+    expect(decks.single.name, 'French basics');
+    expect(decks.single.cardCount, 2);
+
+    final cards = await library.store.cardsInDeck(result.deckId!);
+    final first = cards.first;
+    expect(first.promptAudioPath, 'decks/${result.deckId}/hello.mp3');
+    expect(first.answerText, 'bonjour');
+    expect(first.languageCode, 'fr-FR');
+    expect(first.origin, CardOrigin.imported);
+    expect(cards.last.promptText, isNull);
+    expect(library.audioFile(first.answerAudioPath).readAsStringSync(),
+        'audio:bonjour.mp3');
+  });
+
+  test('skips rows with missing audio but imports the rest', () async {
+    write('deck.csv', 'prompt_file,answer_file\n'
+        'hello.mp3,bonjour.mp3\n'
+        'cat.mp3,chat.mp3\n');
+    write('hello.mp3', '');
+    write('bonjour.mp3', '');
+    write('cat.mp3', '');
+
+    final result = await import();
+
+    expect(result.importedCount, 1);
+    expect(result.problems, ['Row 3: chat.mp3 not found in the folder.']);
+  });
+
+  test('matches file names regardless of case', () async {
+    write('deck.csv', 'prompt_file,answer_file\nHello.MP3,bonjour.mp3\n');
+    write('hello.mp3', '');
+    write('Bonjour.mp3', '');
+
+    expect((await import()).importedCount, 1);
+  });
+
+  test('creates no deck when nothing is importable', () async {
+    write('deck.csv', 'prompt_file,answer_file\nhello.mp3,bonjour.mp3\n');
+
+    final result = await import();
+
+    expect(result.deckId, isNull);
+    expect(await library.store.decks(), isEmpty);
+  });
+
+  test('a folder without a manifest is an error', () async {
+    write('hello.mp3', '');
+
+    expect(import(), throwsA(isA<ImportException>()));
+  });
+
+  test('deleting a deck removes its cards, reviews and audio', () async {
+    write('deck.csv', 'prompt_file,answer_file\nhello.mp3,bonjour.mp3\n');
+    write('hello.mp3', '');
+    write('bonjour.mp3', '');
+    final deckId = (await import()).deckId!;
+    final card = (await library.store.cardsInDeck(deckId)).single;
+    await db.insert('reviews', {
+      'card_id': card.id,
+      'rating': 3,
+      'reviewed_at': DateTime.now().toUtc().toIso8601String(),
+      'input_method': 'button',
+    });
+
+    await library.deleteDeck(deckId);
+
+    expect(await library.store.decks(), isEmpty);
+    expect(await db.query('cards'), isEmpty);
+    expect(await db.query('reviews'), isEmpty);
+    expect(library.audioFile(card.promptAudioPath).existsSync(), isFalse);
+  });
+}

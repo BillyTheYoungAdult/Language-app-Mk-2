@@ -2,7 +2,7 @@
 
 Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
 
-**Status:** steps 0–1 done (controls probe in `lib/probe/`). Next: roadmap step 2.
+**Status:** steps 0–2 done (controls probe in `lib/probe/`; decks, import and storage in `lib/data/`, `lib/import/`, `lib/ui/`). Next: roadmap step 3.
 
 ## What we're building
 
@@ -134,7 +134,7 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
 
 - [x] 0. Project runs on the phone (Flutter's default counter app, via wireless debugging)
 - [x] 1. Controls probe: debug screen logging every button channel, screen on and locked
-- [ ] 2. Data layer + import: folder of audio files + CSV manifest (prompt_file, answer_file, prompt_text, answer_text)
+- [x] 2. Data layer + import: folder of audio files + CSV manifest (prompt_file, answer_file, prompt_text, answer_text)
 - [ ] 3. Session player: state machine with play/pause only; background playback via `audio_service` + `just_audio`
 - [ ] 4. Grading via the mapped buttons + review logging
 - [ ] 5. FSRS scheduling, daily queue, settings (auto-play, countdown, new cards per day)
@@ -143,7 +143,7 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
 
 ## Planned packages
 
-`audio_service`, `just_audio`, `fsrs`, `sqflite` or `drift` (decide at step 2: sqflite is plain SQL and simpler; drift is typed and handles migrations but needs code generation), `file_picker`, `path_provider`, `async`, `permission_handler`. Later: a Vosk plugin and `record`.
+In use: `audio_service`, `just_audio`, `volume_controller` (probe channel 3), `sqflite` (chosen over drift: plain SQL, no code generation; tests use `sqflite_common_ffi`), `path_provider`, `path`, `csv`, `saf_util` + `saf_stream` (folder import via Android's Storage Access Framework, chosen over `file_picker`, which can't read a picked folder on Android 11+). Still planned: `fsrs`, `async`, `permission_handler`. Later: a Vosk plugin and `record`.
 
 ## Audio sources
 

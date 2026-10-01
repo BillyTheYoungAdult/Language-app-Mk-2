@@ -47,6 +47,8 @@ class _ProbeScreenState extends State<ProbeScreen> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKeyEvent);
     VolumeController.instance.removeListener();
+    // Leaving the probe screen stops the tick and releases the media session.
+    if (widget.handler.isRunning) widget.handler.stopProbe();
     super.dispose();
   }
 

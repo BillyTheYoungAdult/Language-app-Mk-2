@@ -1,17 +1,22 @@
-// App entry point. For now the app is just the controls probe (roadmap
-// step 1); the real session player replaces it later.
+// App entry point: starts the audio service, opens the database, and shows
+// the decks screen. The controls probe is reachable from its menu.
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 
+import 'data/card_store.dart';
+import 'data/database.dart';
+import 'data/deck_library.dart';
 import 'probe/probe_audio_handler.dart';
 import 'probe/probe_log.dart';
 import 'probe/probe_screen.dart';
+import 'ui/decks_screen.dart';
 
 // `async` + `await` work as in Python's asyncio. main() waits for the audio
-// service to start before drawing anything.
+// service and the database before drawing anything.
 Future<void> main() async {
-  // Needed before any plugin (here, audio_service) is used ahead of runApp().
+  // Needed before any plugin is used ahead of runApp().
   WidgetsFlutterBinding.ensureInitialized();
 
   final log = ProbeLog();
@@ -26,21 +31,37 @@ Future<void> main() async {
     ),
   );
 
-  runApp(VocabTrainerApp(log: log, handler: handler));
+  final library = DeckLibrary(
+    store: CardStore(await openAppDatabase()),
+    // The app's private folder: other apps can't see it, and Android deletes
+    // it when the app is uninstalled.
+    root: await getApplicationDocumentsDirectory(),
+  );
+
+  runApp(VocabTrainerApp(log: log, handler: handler, library: library));
 }
 
 class VocabTrainerApp extends StatelessWidget {
-  const VocabTrainerApp({super.key, required this.log, required this.handler});
+  const VocabTrainerApp({
+    super.key,
+    required this.log,
+    required this.handler,
+    required this.library,
+  });
 
   final ProbeLog log;
   final ProbeAudioHandler handler;
+  final DeckLibrary library;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Vocab trainer',
       theme: ThemeData(colorScheme: .fromSeed(seedColor: Colors.deepPurple)),
-      home: ProbeScreen(log: log, handler: handler),
+      home: DecksScreen(
+        library: library,
+        buildProbe: (_) => ProbeScreen(log: log, handler: handler),
+      ),
     );
   }
 }

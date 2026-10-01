@@ -1,0 +1,95 @@
+// All SQL for decks and cards lives here, so the rest of the app never writes
+// SQL directly.
+
+import 'package:sqflite/sqflite.dart';
+
+import 'models.dart';
+
+/// A card ready to be saved: its audio is already in app storage.
+class NewCardRow {
+  NewCardRow({
+    required this.promptAudioPath,
+    required this.answerAudioPath,
+    this.promptText,
+    this.answerText,
+  });
+
+  final String promptAudioPath;
+  final String answerAudioPath;
+  final String? promptText;
+  final String? answerText;
+}
+
+class CardStore {
+  CardStore(this._db);
+
+  final Database _db;
+
+  /// Saves a new deck and returns its id.
+  Future<int> insertDeck({
+    required String name,
+    required String languageCode,
+    required DateTime createdAt,
+  }) =>
+      _db.insert('decks', {
+        'name': name,
+        'language_code': languageCode,
+        'created_at': createdAt.toUtc().toIso8601String(),
+      });
+
+  /// Saves all of a deck's cards in one transaction: either every card is
+  /// saved or, if anything fails, none are.
+  Future<void> insertCards({
+    required int deckId,
+    required String languageCode,
+    required CardOrigin origin,
+    required List<NewCardRow> cards,
+    required DateTime createdAt,
+  }) async {
+    final created = createdAt.toUtc().toIso8601String();
+    await _db.transaction((txn) async {
+      // A batch sends all the inserts to SQLite in one go, which is much
+      // faster than one round trip per card.
+      final batch = txn.batch();
+      for (final card in cards) {
+        batch.insert('cards', {
+          'deck_id': deckId,
+          'prompt_audio_path': card.promptAudioPath,
+          'answer_audio_path': card.answerAudioPath,
+          'prompt_text': card.promptText,
+          'answer_text': card.answerText,
+          'language_code': languageCode,
+          'source': origin.dbValue,
+          'created_at': created,
+        });
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  /// All decks, newest first, each with its number of cards.
+  Future<List<Deck>> decks() async {
+    final rows = await _db.rawQuery('''
+      SELECT d.*, COUNT(c.id) AS card_count
+      FROM decks d LEFT JOIN cards c ON c.deck_id = d.id
+      GROUP BY d.id
+      ORDER BY d.created_at DESC, d.id DESC''');
+    return rows.map(Deck.fromRow).toList();
+  }
+
+  /// A deck's cards in the order they were imported.
+  Future<List<VocabCard>> cardsInDeck(int deckId) async {
+    final rows = await _db.query(
+      'cards',
+      where: 'deck_id = ?',
+      whereArgs: [deckId],
+      orderBy: 'id',
+    );
+    return rows.map(VocabCard.fromRow).toList();
+  }
+
+  /// Deletes a deck. Its cards and their reviews go with it (ON DELETE
+  /// CASCADE). The audio files are removed by DeckLibrary.deleteDeck.
+  Future<void> deleteDeck(int deckId) =>
+      _db.delete('decks', where: 'id = ?', whereArgs: [deckId]);
+}
