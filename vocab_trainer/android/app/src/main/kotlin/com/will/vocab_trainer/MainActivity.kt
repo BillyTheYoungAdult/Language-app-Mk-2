@@ -1,5 +1,8 @@
 package com.will.vocab_trainer
 
-import io.flutter.embedding.android.FlutterActivity
+import com.ryanheise.audioservice.AudioServiceActivity
 
-class MainActivity : FlutterActivity()
+// AudioServiceActivity is a FlutterActivity that shares its Flutter engine with
+// audio_service's background service, so Dart code keeps running when the
+// screen is locked.
+class MainActivity : AudioServiceActivity()

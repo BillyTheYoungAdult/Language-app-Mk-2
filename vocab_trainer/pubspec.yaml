@@ -35,6 +35,14 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
 
+  # Media session: receives headphone buttons and remote-volume presses,
+  # and keeps the app alive in the background with the screen locked.
+  audio_service: ^0.18.19
+  # Audio playback (the probe's looping tick; later, the card audio).
+  just_audio: ^0.10.6
+  # Reports changes to the system volume level (probe channel 3).
+  volume_controller: ^3.7.1
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -56,6 +64,11 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # Files bundled inside the app. The probe loops probe_tone.wav, a soft
+  # tick once a second, to hold the media session.
+  assets:
+    - assets/probe_tone.wav
 
   # To add assets to your application, add an assets section, like this:
   # assets:

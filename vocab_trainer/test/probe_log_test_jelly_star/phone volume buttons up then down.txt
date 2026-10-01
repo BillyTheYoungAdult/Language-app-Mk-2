@@ -1,0 +1,5 @@
+13:03:32.857  info  probe started, capture volume keys ON
+13:03:34.093  2 remote vol  volume UP
+13:03:34.102  2 remote vol  volume same  +8 ms
+13:03:35.186  2 remote vol  volume DOWN  +1083 ms
+13:03:35.190  2 remote vol  volume same  +4 ms
