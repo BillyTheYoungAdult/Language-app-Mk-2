@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:fsrs/fsrs.dart' show Rating;
 import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
 
@@ -30,12 +31,25 @@ class DeckScreen extends StatefulWidget {
   State<DeckScreen> createState() => _DeckScreenState();
 }
 
-class _DeckScreenState extends State<DeckScreen> {
-  late final Future<List<VocabCard>> _cards =
-      widget.library.store.cardsInDeck(widget.deck.id);
+/// The deck's cards plus each card's latest rating ({card id: rating}).
+///
+/// `(A, B)` is a Dart *record*: a small fixed group of values, like a Python
+/// tuple, with types checked by the compiler.
+typedef _DeckData = (List<VocabCard> cards, Map<int, int> lastRatings);
 
-  /// A simple player just for previewing. The session player (step 3) will
-  /// play through audio_service instead, so it keeps going when locked.
+class _DeckScreenState extends State<DeckScreen> {
+  late Future<_DeckData> _data = _load();
+
+  Future<_DeckData> _load() async {
+    final store = widget.library.store;
+    return (
+      await store.cardsInDeck(widget.deck.id),
+      await store.lastRatings(widget.deck.id),
+    );
+  }
+
+  /// A simple player just for previewing. The session player plays through
+  /// audio_service instead, so it keeps going when locked.
   final _player = AudioPlayer();
 
   @override
@@ -61,6 +75,12 @@ class _DeckScreenState extends State<DeckScreen> {
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => widget.buildSession(widget.deck, cards),
     ));
+    // Reload to show the session's grades. Braces, not `=>` (see NOTES.md).
+    if (mounted) {
+      setState(() {
+        _data = _load();
+      });
+    }
   }
 
   Future<void> _confirmDelete() async {
@@ -100,13 +120,15 @@ class _DeckScreenState extends State<DeckScreen> {
           ),
         ],
       ),
-      body: FutureBuilder<List<VocabCard>>(
-        future: _cards,
+      body: FutureBuilder<_DeckData>(
+        future: _data,
         builder: (context, snapshot) {
-          final cards = snapshot.data;
-          if (cards == null) {
+          final data = snapshot.data;
+          if (data == null) {
             return const Center(child: CircularProgressIndicator());
           }
+          // Unpack the record into two variables, like `a, b = pair` in Python.
+          final (cards, lastRatings) = data;
           return ListView.separated(
             // One extra item at the top: the Start session button.
             itemCount: cards.length + 1,
@@ -121,7 +143,11 @@ class _DeckScreenState extends State<DeckScreen> {
                           cards.isEmpty ? null : () => _startSession(cards),
                     ),
                   )
-                : _CardTile(card: cards[i - 1], onPlay: _play),
+                : _CardTile(
+                    card: cards[i - 1],
+                    lastRating: lastRatings[cards[i - 1].id],
+                    onPlay: _play,
+                  ),
           );
         },
       ),
@@ -129,29 +155,49 @@ class _DeckScreenState extends State<DeckScreen> {
   }
 }
 
-/// One row: the card's text (or file names when there's no text) and a
-/// play button for each side.
+/// One row: the card's text (or file names when there's no text), a play
+/// button for each side, and the card's last result (✓ or ✗) if it has one.
 class _CardTile extends StatelessWidget {
-  const _CardTile({required this.card, required this.onPlay});
+  const _CardTile({
+    required this.card,
+    required this.lastRating,
+    required this.onPlay,
+  });
 
   final VocabCard card;
+
+  /// The FSRS rating number of the latest review (1 = again/wrong), or null
+  /// if the card has never been graded.
+  final int? lastRating;
   final void Function(String relativePath) onPlay;
 
   @override
   Widget build(BuildContext context) {
     final prompt = card.promptText ?? p.basename(card.promptAudioPath);
     final answer = card.answerText ?? p.basename(card.answerAudioPath);
+    final rating = lastRating;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Row(
         children: [
-          _Side(label: prompt, onPlay: () => onPlay(card.promptAudioPath)),
-          _Side(
-            label: answer,
-            onPlay: () => onPlay(card.answerAudioPath),
-            muted: true,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _Side(
+                    label: prompt, onPlay: () => onPlay(card.promptAudioPath)),
+                _Side(
+                  label: answer,
+                  onPlay: () => onPlay(card.answerAudioPath),
+                  muted: true,
+                ),
+              ],
+            ),
           ),
+          if (rating != null)
+            rating == Rating.again.value
+                ? const Icon(Icons.close, color: Colors.red)
+                : const Icon(Icons.check, color: Colors.green),
         ],
       ),
     );

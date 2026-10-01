@@ -6,12 +6,15 @@ import 'dart:async';
 
 import 'package:async/async.dart';
 import 'package:flutter/material.dart';
+import 'package:fsrs/fsrs.dart' show Rating;
+import 'package:volume_controller/volume_controller.dart';
 
 import '../audio/app_audio_handler.dart';
 import '../data/deck_library.dart';
 import '../data/models.dart';
 import '../session/command_sources.dart';
 import '../session/commands.dart';
+import '../session/review_recorder.dart';
 import '../session/session_audio.dart';
 import '../session/session_controller.dart';
 
@@ -39,18 +42,27 @@ class _SessionScreenState extends State<SessionScreen> {
   late final StreamSubscription<Command> _commands;
   int? _shownCardIndex;
 
+  /// The phone's media volume (0 to 1), for the slider. Null until read.
+  double? _volume;
+
   @override
   void initState() {
     super.initState();
     final handler = widget.handler;
 
     // Claim the media session so headphone buttons come to us and the
-    // session survives the screen locking.
-    handler.activate(title: widget.deck.name, captureVolumeKeys: false);
+    // session survives the screen locking. Volume keys are captured, because
+    // volume up/down are the grade buttons; the slider below sets loudness.
+    handler.activate(title: widget.deck.name, captureVolumeKeys: true);
+    VolumeController.instance.showSystemUI = false;
+    VolumeController.instance.getVolume().then((volume) {
+      if (mounted) setState(() => _volume = volume);
+    });
 
     _controller = SessionController(
       cards: widget.cards,
       audio: HandlerSessionAudio(handler),
+      recorder: StoreReviewRecorder(widget.library.store),
       resolvePath: (relative) => widget.library.audioFile(relative).path,
     );
     _controller.addListener(_updateLockScreen);
@@ -72,8 +84,15 @@ class _SessionScreenState extends State<SessionScreen> {
     _controller.close();
     _controller.dispose();
     _screenSource.close();
+    // Releasing the session also gives the volume keys back to Android.
     widget.handler.deactivate();
+    VolumeController.instance.showSystemUI = true;
     super.dispose();
+  }
+
+  void _setVolume(double volume) {
+    setState(() => _volume = volume);
+    VolumeController.instance.setVolume(volume);
   }
 
   /// Shows the current card in the notification and on the lock screen.
@@ -148,33 +167,63 @@ class _SessionScreenState extends State<SessionScreen> {
             ),
           ),
           const SizedBox(height: 16),
+          // The grade buttons only work once the answer has played; until
+          // then they are greyed out (onPressed: null disables a button).
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              TextButton.icon(
-                icon: const Icon(Icons.replay),
-                label: const Text('Replay card'),
-                onPressed: () => _screenSource.press(const Replay()),
+              Expanded(
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.close),
+                  label: const Text('Wrong'),
+                  onPressed: c.canGrade
+                      ? () => _screenSource
+                          .press(const Grade(Rating.again, InputMethod.button))
+                      : null,
+                ),
               ),
-              TextButton.icon(
-                icon: const Icon(Icons.skip_next),
-                label: const Text('Next'),
-                onPressed: () => _screenSource.press(const Next()),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.check),
+                  label: const Text('Correct'),
+                  onPressed: c.canGrade
+                      ? () => _screenSource
+                          .press(const Grade(Rating.good, InputMethod.button))
+                      : null,
+                ),
               ),
             ],
           ),
+          TextButton.icon(
+            icon: const Icon(Icons.replay),
+            label: const Text('Replay card'),
+            onPressed: () => _screenSource.press(const Replay()),
+          ),
+          if (_volume != null)
+            Row(
+              children: [
+                const Icon(Icons.volume_down),
+                Expanded(
+                  child: Slider(value: _volume!, onChanged: _setVolume),
+                ),
+                const Icon(Icons.volume_up),
+              ],
+            ),
         ],
       ),
     );
   }
 
   Widget _buildFinished(BuildContext context) {
+    final c = _controller;
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text('Session finished',
               style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 8),
+          Text('${c.correctCount} correct, ${c.wrongCount} wrong'),
           const SizedBox(height: 16),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(),
@@ -196,7 +245,7 @@ class _SessionScreenState extends State<SessionScreen> {
         SessionPhase.yourTurn =>
           countdown == null ? 'Your turn' : 'Your turn… $countdown',
         SessionPhase.answerPlaying => 'Answer',
-        SessionPhase.answerPlayed => 'Play to hear it again, or Next',
+        SessionPhase.answerPlayed => 'Correct or wrong?',
         SessionPhase.finished => 'Session finished',
       };
 }

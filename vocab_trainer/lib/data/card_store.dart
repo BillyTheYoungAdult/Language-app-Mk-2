@@ -88,6 +88,37 @@ class CardStore {
     return rows.map(VocabCard.fromRow).toList();
   }
 
+  /// Logs one graded attempt. [rating] is the FSRS rating's number
+  /// (1 = again ... 4 = easy); [inputMethod] is e.g. 'button'.
+  Future<void> insertReview({
+    required int cardId,
+    required int rating,
+    required DateTime reviewedAt,
+    required String inputMethod,
+  }) =>
+      _db.insert('reviews', {
+        'card_id': cardId,
+        'rating': rating,
+        'reviewed_at': reviewedAt.toUtc().toIso8601String(),
+        'input_method': inputMethod,
+      });
+
+  /// The most recent rating of each reviewed card in a deck, as
+  /// {card id: rating}. Cards never reviewed are left out.
+  Future<Map<int, int>> lastRatings(int deckId) async {
+    // For each card, pick the review with the latest time (the highest id
+    // breaks ties, e.g. two reviews within the same millisecond).
+    final rows = await _db.rawQuery('''
+      SELECT r.card_id, r.rating
+      FROM reviews r JOIN cards c ON c.id = r.card_id
+      WHERE c.deck_id = ?
+        AND r.id = (SELECT r2.id FROM reviews r2
+                    WHERE r2.card_id = r.card_id
+                    ORDER BY r2.reviewed_at DESC, r2.id DESC LIMIT 1)''',
+        [deckId]);
+    return {for (final row in rows) row['card_id'] as int: row['rating'] as int};
+  }
+
   /// Deletes a deck. Its cards and their reviews go with it (ON DELETE
   /// CASCADE). The audio files are removed by DeckLibrary.deleteDeck.
   Future<void> deleteDeck(int deckId) =>

@@ -2,12 +2,14 @@
 // don't do anything themselves; SessionController.handle decides what each
 // one means in the current state. See "Architecture" in CLAUDE.md.
 
+// `show Rating` imports only Rating: the fsrs package also defines `State`
+// and `Card`, which would clash with Flutter's own classes of those names.
+import 'package:fsrs/fsrs.dart' show Rating;
+
 /// Every command the player understands.
 ///
 /// `sealed` means the subclasses in this file are the only ones, so the
 /// controller's `switch` must handle every one of them or it won't compile.
-/// That's how adding `Grade` in step 4 will make the compiler point at every
-/// place that needs updating.
 sealed class Command {
   const Command();
 }
@@ -23,12 +25,17 @@ final class Replay extends Command {
   const Replay();
 }
 
-/// Move to the next card without grading.
-///
-/// Temporary (roadmap step 3 only): step 4's grades will move the session on
-/// instead, and this command gets removed or reconsidered then.
-final class Next extends Command {
-  const Next();
+/// Which kind of input produced a grade. Stored with each review, so AI
+/// grades can later be checked against button grades.
+enum InputMethod { button, voice, ai }
+
+/// Grade the current card. Buttons give [Rating.good] (correct) or
+/// [Rating.again] (wrong); the AI grader may later use all four ratings.
+final class Grade extends Command {
+  const Grade(this.rating, this.via);
+
+  final Rating rating;
+  final InputMethod via;
 }
 
 /// Anything that produces commands: on-screen buttons, headphone buttons,

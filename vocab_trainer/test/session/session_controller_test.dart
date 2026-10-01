@@ -4,10 +4,25 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fsrs/fsrs.dart' show Rating;
 import 'package:vocab_trainer/data/models.dart';
 import 'package:vocab_trainer/session/commands.dart';
+import 'package:vocab_trainer/session/review_recorder.dart';
 import 'package:vocab_trainer/session/session_audio.dart';
 import 'package:vocab_trainer/session/session_controller.dart';
+
+/// Remembers every review instead of writing to a database.
+class FakeRecorder implements ReviewRecorder {
+  final reviews = <String>[];
+
+  @override
+  Future<void> record(VocabCard card, Grade grade, DateTime reviewedAt) async =>
+      reviews.add('card ${card.id}: ${grade.rating.name} via '
+          '${grade.via.name} at ${reviewedAt.toIso8601String()}');
+}
+
+const correct = Grade(Rating.good, InputMethod.button);
+const wrong = Grade(Rating.again, InputMethod.button);
 
 /// Records what the controller asked it to do, and lets the test say "the
 /// clip just finished" with [finish].
@@ -72,10 +87,12 @@ VocabCard card(int n) => VocabCard(
 
 void main() {
   late FakeAudio audio;
+  late FakeRecorder recorder;
   FakeTimer? timer;
 
   setUp(() {
     audio = FakeAudio();
+    recorder = FakeRecorder();
     timer = null;
   });
 
@@ -83,9 +100,11 @@ void main() {
       SessionController(
         cards: [for (var n = 1; n <= cards; n++) card(n)],
         audio: audio,
+        recorder: recorder,
         resolvePath: (relative) => relative,
         autoPlay: autoPlay,
         periodicTimer: (_, onTick) => timer = FakeTimer(onTick),
+        clock: () => DateTime.utc(2026, 10, 1, 12),
       );
 
   /// Starts a session and plays card 1's prompt to its end.
@@ -184,32 +203,85 @@ void main() {
     expect(timer!.isActive, isFalse);
   });
 
-  test('next moves on, and finishes after the last card', () async {
+  test('answer played: a grade logs a review and moves on', () async {
     final c = await atAnswerPlayed();
+    expect(c.canGrade, isTrue);
 
-    await c.handle(const Next());
+    await c.handle(correct);
+
+    expect(recorder.reviews,
+        ['card 1: good via button at 2026-10-01T12:00:00.000Z']);
     expect(c.cardIndex, 1);
     expect(c.phase, SessionPhase.promptPlaying);
     expect(audio.calls.last, 'play p2');
+  });
 
-    await c.handle(const Next());
+  test('grades before the answer has played are ignored', () async {
+    final c = make();
+    await c.start();
+    await c.handle(correct); // Prompt playing.
+    audio.finish();
+    await c.handle(wrong); // Your turn.
+    await c.handle(const PlayPause());
+    await c.handle(correct); // Answer playing for the first time.
+
+    expect(recorder.reviews, isEmpty);
+    expect(c.canGrade, isFalse);
+    expect(c.cardIndex, 0);
+  });
+
+  test('a grade still counts while replaying the answer', () async {
+    final c = await atAnswerPlayed();
+    await c.handle(const PlayPause()); // Replay the answer.
+    expect(c.phase, SessionPhase.answerPlaying);
+
+    await c.handle(wrong);
+
+    expect(recorder.reviews.single, startsWith('card 1: again'));
+    expect(c.cardIndex, 1);
+  });
+
+  test('a quick double grade only counts once', () async {
+    final c = await atAnswerPlayed();
+
+    // Both presses arrive before the first has finished being handled.
+    await Future.wait([c.handle(correct), c.handle(correct)]);
+
+    expect(recorder.reviews, hasLength(1));
+    expect(c.cardIndex, 1);
+  });
+
+  test('grading the last card finishes, with a tally', () async {
+    final c = await atAnswerPlayed();
+    await c.handle(wrong);
+    audio.finish(); // Card 2's prompt ends.
+    await c.handle(const PlayPause());
+    audio.finish(); // Card 2's answer ends.
+
+    await c.handle(correct);
+
     expect(c.phase, SessionPhase.finished);
     expect(c.currentCard, isNull);
     expect(audio.calls.last, 'stop');
+    expect((c.correctCount, c.wrongCount), (1, 1));
   });
 
   test('a finished session ignores commands', () async {
     final c = make(cards: 1);
     await c.start();
-    await c.handle(const Next());
+    audio.finish();
+    await c.handle(const PlayPause());
+    audio.finish();
+    await c.handle(correct);
     final callsBefore = List.of(audio.calls);
 
     await c.handle(const PlayPause());
     await c.handle(const Replay());
-    await c.handle(const Next());
+    await c.handle(correct);
 
     expect(c.phase, SessionPhase.finished);
     expect(audio.calls, callsBefore);
+    expect(recorder.reviews, hasLength(1));
   });
 
   test('with auto-play off, your turn waits for play', () async {

@@ -1,25 +1,32 @@
 // The session player's state machine: the one place that owns the session
 // state and decides what each command means. It's pure Dart (no Flutter
-// widgets, no real audio), so test/session/session_controller_test.dart can
-// check every row of the state table in CLAUDE.md on the laptop.
+// widgets, no real audio, no database), so
+// test/session/session_controller_test.dart can check every row of the
+// state table in CLAUDE.md on the laptop.
 //
-//   State                Play/pause            Prompt/answer ends
-//   prompt playing       pause                 → your turn
-//   prompt paused        resume
-//   your turn            play the answer now   (countdown ends → answer)
-//   answer playing       pause                 → answer played
-//   answer paused        resume
-//   answer played        replay the answer
+//   State                Play/pause            Grade          Prompt/answer ends
+//   prompt playing       pause                 ignored*       → your turn
+//   prompt paused        resume                ignored*
+//   your turn            play the answer now   ignored*       (countdown ends → answer)
+//   answer playing       pause                 ignored*       → answer played
+//   answer paused        resume                ignored*
+//   answer played        replay the answer     log it, next card
 //
-// Replay restarts the card from its prompt. Next (temporary, step 3) moves to
-// the next card; after the last card the session is finished.
+// * A grade counts once the card's answer has played to the end at least
+//   once, so it also counts while you replay the answer (or the card). Before
+//   that, stray presses do nothing.
+//
+// Replay restarts the card from its prompt. After the last card is graded the
+// session is finished.
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:fsrs/fsrs.dart' show Rating;
 
 import '../data/models.dart';
 import 'commands.dart';
+import 'review_recorder.dart';
 import 'session_audio.dart';
 
 enum SessionPhase {
@@ -44,18 +51,22 @@ class SessionController extends ChangeNotifier {
   SessionController({
     required List<VocabCard> cards,
     required this._audio,
+    required this._recorder,
     required this._resolvePath,
     this.countdownSeconds = 4,
     this.autoPlay = true,
     this._periodicTimer = Timer.periodic,
+    this._clock = DateTime.now,
   }) : _cards = List.unmodifiable(cards) {
     _finishedSubscription = _audio.finished.listen((_) => _onAudioFinished());
   }
 
   final List<VocabCard> _cards;
   final SessionAudio _audio;
+  final ReviewRecorder _recorder;
   final String Function(String relativePath) _resolvePath;
   final PeriodicTimerFactory _periodicTimer;
+  final DateTime Function() _clock;
   late final StreamSubscription<void> _finishedSubscription;
 
   /// Length of the "your turn" countdown. A setting from step 5.
@@ -70,6 +81,12 @@ class SessionController extends ChangeNotifier {
   int? _countdownRemaining;
   Timer? _countdown;
 
+  /// Whether the current card's answer has played to the end at least once.
+  bool _answerHeard = false;
+
+  int _correctCount = 0;
+  int _wrongCount = 0;
+
   SessionPhase get phase => _phase;
 
   /// Zero-based position in the session.
@@ -82,6 +99,12 @@ class SessionController extends ChangeNotifier {
 
   /// Seconds left in the "your turn" countdown, or null when not counting.
   int? get countdownRemaining => _countdownRemaining;
+
+  /// Whether a grade would count right now.
+  bool get canGrade => _answerHeard && _phase != SessionPhase.finished;
+
+  int get correctCount => _correctCount;
+  int get wrongCount => _wrongCount;
 
   /// Starts the session with the first card's prompt.
   Future<void> start() async {
@@ -100,8 +123,8 @@ class SessionController extends ChangeNotifier {
         await _playPause();
       case Replay():
         await _replayCard();
-      case Next():
-        await _next();
+      case Grade():
+        await _grade(command);
     }
   }
 
@@ -135,8 +158,21 @@ class SessionController extends ChangeNotifier {
     await _playPrompt();
   }
 
-  Future<void> _next() async {
-    if (_phase == SessionPhase.finished) return;
+  Future<void> _grade(Grade grade) async {
+    if (!canGrade) return; // Too early: a stray press.
+    final card = _cards[_cardIndex];
+    // Close the gate at once, so a second quick press can't grade twice.
+    _answerHeard = false;
+    if (grade.rating == Rating.again) {
+      _wrongCount++;
+    } else {
+      _correctCount++;
+    }
+    await _recorder.record(card, grade, _clock());
+    await _nextCard();
+  }
+
+  Future<void> _nextCard() async {
     if (_cardIndex + 1 < _cards.length) {
       _cardIndex++;
       await _playPrompt();
@@ -153,6 +189,7 @@ class SessionController extends ChangeNotifier {
       case SessionPhase.promptPlaying:
         _startYourTurn();
       case SessionPhase.answerPlaying:
+        _answerHeard = true;
         _setPhase(SessionPhase.answerPlayed);
       default:
         // A late "finished" from a clip we've already moved past: ignore it.

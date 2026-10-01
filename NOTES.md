@@ -183,3 +183,42 @@ headphones ─► AppAudioHandler.inputs             │                │
 - **Streams:** a `Stream` is a sequence of events over time, like an async generator in Python. `StreamGroup.merge` combines several into one, which is how all command sources reach the single handler.
 - **Dependency injection for tests:** the controller takes its audio and its timer as constructor arguments. The app passes real ones; tests pass fakes, so a 4-second countdown is tested instantly. In Python you'd do the same, or reach for `unittest.mock`.
 - **Private named parameters:** `required this._audio` fills a private field, while callers still write `audio:`.
+
+## Step 4: grading and the review log
+
+### What it does
+
+Once a card's answer has played, you grade it, and the session moves to the next card:
+
+| Input | Grade |
+|---|---|
+| Volume up (phone or headphones) | Correct (FSRS `Rating.good`) |
+| Volume down | Wrong (`Rating.again`) |
+| Bluetooth headphones' "next" (left double-press) | Correct. Temporary, until "Customise buttons" in step 6 |
+| On-screen ✓ Correct / ✗ Wrong | As labelled |
+
+- **When grades count:** only after the answer has played to the end at least once, so stray presses do nothing. A grade still counts while you replay the answer.
+- **Holding a volume key** counts as one press, not twenty. The probe showed a hold repeats every ~50 ms; repeats are ignored until the key is released ("volume same").
+- **Loudness:** volume keys are captured during a session, so they don't change the loudness. Use the session screen's slider instead.
+- **Reviews:** every grade is saved as a row in `reviews` (card, rating, time, input method).
+- **Results:** the end screen shows "N correct, M wrong", and the deck list shows each card's last result (✓/✗).
+- **Not yet:** cards still play in deck order, and wrong cards don't come back in the same session. Both arrive with FSRS scheduling in step 5.
+
+### The files
+
+| File | What changed |
+|---|---|
+| `lib/session/commands.dart` | Adds `Grade(rating, via)` and `InputMethod`; removes the temporary `Next`. |
+| `lib/session/command_sources.dart` | Volume up/down become grades, one per press; headphone "next" means correct. |
+| `lib/session/review_recorder.dart` | New. The interface the controller logs reviews through, and the real database version. |
+| `lib/session/session_controller.dart` | Handles `Grade`: checks the answer has been heard, logs the review, moves on, keeps the tally. |
+| `lib/data/card_store.dart` | `insertReview`, and `lastRatings` for the ✓/✗ in the deck list. |
+| `lib/ui/session_screen.dart` | ✓/✗ buttons, volume slider, tally at the end; captures volume keys. |
+| `lib/ui/deck_screen.dart` | Shows each card's last result; reloads after a session. |
+
+### Dart ideas used in step 4
+
+- **`show`:** `import 'package:fsrs/fsrs.dart' show Rating;` imports one name only, like `from fsrs import Rating`. Needed because fsrs also defines `State` and `Card`, which clash with Flutter's.
+- **Records:** `(cards, lastRatings)` groups two values like a Python tuple, and `final (cards, lastRatings) = data;` unpacks it.
+- **Destructuring in patterns:** `RemoteVolumeAdjust(:final direction) => ...` matches the input *and* pulls out its `direction` in one go.
+- **The compiler as a checklist:** adding `Grade` to the sealed `Command` class made the controller's `switch` fail to compile until grading was handled. Removing `Next` did the same for every place that used it.

@@ -49,6 +49,7 @@ dependencies:
   saf_util: ^3.1.1
   saf_stream: ^4.0.2
   async: ^2.13.1
+  fsrs: ^2.0.1
 
 dev_dependencies:
   flutter_test:

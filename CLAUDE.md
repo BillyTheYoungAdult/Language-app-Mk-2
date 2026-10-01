@@ -2,7 +2,7 @@
 
 Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
 
-**Status:** steps 0–3 done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player in `lib/session/` + `lib/audio/`; screens in `lib/ui/`). Next: roadmap step 4. Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
+**Status:** steps 0–4 done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; screens in `lib/ui/`). Next: roadmap step 5. Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
 
 ## What we're building
 
@@ -136,10 +136,10 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
 - [x] 1. Controls probe: debug screen logging every button channel, screen on and locked
 - [x] 2. Data layer + import: folder of audio files + CSV manifest (prompt_file, answer_file, prompt_text, answer_text)
 - [x] 3. Session player: state machine with play/pause only; background playback via `audio_service` + `just_audio`
-- [ ] 4. Grading via the mapped buttons + review logging
+- [x] 4. Grading via the mapped buttons + review logging
 - [ ] 5. FSRS scheduling, daily queue, settings (auto-play, countdown, new cards per day)
 - [ ] 6. "Customise buttons" wizard (default mapping + press-to-assign, built on the probe's listeners)
-- Later: voice commands + mic choice; in-app recording; per-card history strip (green/red lines in chronological order, drawn from `reviews`); AI vocab lists; pronunciation grading
+- Later: a short animation and sound when a card is graded correct; voice commands + mic choice; in-app recording; per-card history strip (green/red lines in chronological order, drawn from `reviews`); AI vocab lists; pronunciation grading
 
 ## Planned packages
 

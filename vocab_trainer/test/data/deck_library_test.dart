@@ -113,6 +113,33 @@ void main() {
     expect(import(), throwsA(isA<ImportException>()));
   });
 
+  test('lastRatings gives each card its most recent rating', () async {
+    write('deck.csv', 'prompt_file,answer_file\n'
+        'hello.mp3,bonjour.mp3\n'
+        'cat.mp3,chat.mp3\n');
+    for (final name in ['hello.mp3', 'bonjour.mp3', 'cat.mp3', 'chat.mp3']) {
+      write(name, '');
+    }
+    final deckId = (await import()).deckId!;
+    final [first, second] = await library.store.cardsInDeck(deckId);
+    final store = library.store;
+
+    await store.insertReview(
+        cardId: first.id,
+        rating: 1,
+        reviewedAt: DateTime.utc(2026, 10, 1, 9),
+        inputMethod: 'button');
+    await store.insertReview(
+        cardId: first.id,
+        rating: 3,
+        reviewedAt: DateTime.utc(2026, 10, 1, 10),
+        inputMethod: 'button');
+
+    // The second card was never reviewed, so it is left out.
+    expect(await store.lastRatings(deckId), {first.id: 3});
+    expect(second.id, isNot(first.id));
+  });
+
   test('deleting a deck removes its cards, reviews and audio', () async {
     write('deck.csv', 'prompt_file,answer_file\nhello.mp3,bonjour.mp3\n');
     write('hello.mp3', '');
