@@ -102,9 +102,20 @@ class ProbeLog extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Number of marks added since the log was last cleared.
+  int _markCount = 0;
+
+  /// Adds a numbered divider (`--- mark 1 ---`), so one copied log can hold
+  /// several tests: tap Mark, run a test, tap Mark, run the next one.
+  void addMark() {
+    _markCount++;
+    add(ProbeChannel.info, '--- mark $_markCount ---');
+  }
+
   void clear() {
     _entries.clear();
     _lastTimeByChannel.clear();
+    _markCount = 0;
     notifyListeners();
   }
 

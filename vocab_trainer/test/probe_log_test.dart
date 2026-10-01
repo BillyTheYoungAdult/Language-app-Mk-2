@@ -57,6 +57,16 @@ void main() {
     expect(log.entries.single.sincePrevious, isNull);
   });
 
+  test('marks are numbered and the numbering restarts after clear', () {
+    log.addMark();
+    log.addMark();
+    expect(log.entries.last.detail, '--- mark 2 ---');
+
+    log.clear();
+    log.addMark();
+    expect(log.entries.single.detail, '--- mark 1 ---');
+  });
+
   test('notifies listeners on every change', () {
     var calls = 0;
     log.addListener(() => calls++);

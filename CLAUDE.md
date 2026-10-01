@@ -2,7 +2,7 @@
 
 Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
 
-**Status:** step 0 done (counter app runs on the phone), no app code yet. Next: roadmap step 1.
+**Status:** steps 0–1 done (controls probe in `lib/probe/`). Next: roadmap step 2.
 
 ## What we're building
 
@@ -95,20 +95,25 @@ abstract class CommandSource {
 - Desired retention 0.9 and the default learning steps (1 min, 10 min), so failed cards come back within the same session.
 - Daily queue: due cards first, then a capped number of new cards (a setting; start at 10).
 
-## Controls and the first-run setup wizard
+## Controls: default mapping plus user remapping
 
-The setup wizard is also the hardware probe. It listens on every channel at once and records which one catches each press:
+A press can reach the app on four channels; the controls probe (`lib/probe/`) logs all of them:
 
-1. Media button events via `audio_service` (single, double and triple presses)
+1. Media button events via `audio_service` (play/pause, next, previous)
 2. Remote-volume callbacks (`RemoteAndroidPlaybackInfo` + `androidAdjustRemoteVolume`)
 3. System volume level changes (fallback: read the direction, then restore the level)
 4. Key events while the app is in the foreground
 
-- Build it first as a debug screen with a scrolling log. It must play audio (e.g. a quiet looping clip) while testing so it holds the media session. Test with the screen on and locked, with each pair of headphones.
-- Then wrap it in friendly prompts ("press volume up now") that save whichever channel responds as the mapping.
-- Remote volume side effect: the hardware volume keys stop changing loudness during a session, so loudness is set beforehand or in-app.
-- Many Bluetooth headphones handle volume internally and may bypass remote volume. The wizard detects this and offers fallbacks.
-- Open question: the multi-press fallback (double/triple press) clashes with double-press = replay. Decide after the hardware test.
+- **Defaults:** volume up = correct, volume down = wrong, play/pause = pause/continue.
+- **"Customise buttons"** (roadmap step 6): the app asks me to press the button I want for each command in turn and saves the result. No mapping is hard-coded beyond the defaults, which also settles the old double-press-vs-replay question: the user decides.
+- The wizard must handle a button that never arrives (time out and suggest another), refuse duplicate assignments, and offer "reset to defaults". On-screen controls always work.
+- A mapped double-press delays that button's single press (~400 ms) while waiting for a second press. Only wait when a double-press of that button is mapped.
+- Merge near-simultaneous signals from different channels into one press (with the app on screen, a volume key arrives on channels 2 and 4).
+- Volume keys while capturing (channel 2): a tap sends `raise`/`lower` then `same` a few ms later; a hold sends one, then repeats every ~50 ms after ~250 ms, then `same` on release. `same` = key released. Ignore repeats so a hold counts once.
+- Remote volume side effect: the hardware volume keys stop changing loudness during a session, so loudness is set beforehand or in-app. Only capture them when they're mapped.
+- Android can't tell which device sent a media button, so one mapping applies to whatever is connected.
+- Probe findings per device are in `NOTES.md`.
+- Later idea: headphones as the controller while sound plays from the phone speaker or a car (the car's steering-wheel buttons send the same media commands).
 
 ## Phase 2: voice commands
 
@@ -128,12 +133,12 @@ The setup wizard is also the hardware probe. It listens on every channel at once
 ## Roadmap
 
 - [x] 0. Project runs on the phone (Flutter's default counter app, via wireless debugging)
-- [ ] 1. Controls probe: debug screen logging every button channel, screen on and locked
+- [x] 1. Controls probe: debug screen logging every button channel, screen on and locked
 - [ ] 2. Data layer + import: folder of audio files + CSV manifest (prompt_file, answer_file, prompt_text, answer_text)
 - [ ] 3. Session player: state machine with play/pause only; background playback via `audio_service` + `just_audio`
 - [ ] 4. Grading via the mapped buttons + review logging
 - [ ] 5. FSRS scheduling, daily queue, settings (auto-play, countdown, new cards per day)
-- [ ] 6. First-run setup wizard (friendly version of the probe)
+- [ ] 6. "Customise buttons" wizard (default mapping + press-to-assign, built on the probe's listeners)
 - Later: voice commands + mic choice; in-app recording; per-card history strip (green/red lines in chronological order, drawn from `reviews`); AI vocab lists; pronunciation grading
 
 ## Planned packages

@@ -111,6 +111,11 @@ class _ProbeScreenState extends State<ProbeScreen> {
                   onPressed: _toggleRunning,
                   child: Text(_running ? 'Stop' : 'Start'),
                 ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: widget.log.addMark,
+                  child: const Text('Mark'),
+                ),
                 const Spacer(),
                 IconButton(
                   tooltip: 'Copy log',

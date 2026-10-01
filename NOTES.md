@@ -51,6 +51,20 @@ Each line looks like `14:03:07.412  1 media btn  click media  +312 ms`: the time
 | `vocab_trainer/lib/probe/probe_screen.dart` | The screen: Start/Stop, the "Capture volume keys" switch, Copy and Clear buttons, and the log. Also listens on channels 3 and 4. |
 | `vocab_trainer/test/probe_log_test.dart` | Tests for the log's formatting and double-press timing. Replaces the counter app's test. |
 
+### What the probe found (Jelly Star, 30 Sep – 1 Oct 2026)
+
+Results were identical with the screen on and locked.
+
+| Input | What reaches the app |
+|---|---|
+| Phone volume keys, tap | Channel 2: `volume UP` / `volume DOWN`, then `volume same` a few ms later. |
+| Phone volume keys, hold | Channel 2: one `volume UP`, then after ~250 ms a repeat every ~50 ms, then `volume same` on release. So `same` means "key released". |
+| Wired Apple headphones, middle button | Channel 1: `click media`. A double-press arrives as two clicks about 160 ms apart, so the app can detect double presses from timing. |
+| Wired Apple headphones, volume buttons | Nothing. Apple's remote buttons use a scheme Android doesn't understand, and they don't change the loudness either. |
+| Bluetooth headphones, double-press right | Channel 1: `click media`. |
+| Bluetooth headphones, double-press left | Channel 1: `click next`. |
+| Bluetooth headphones, single, triple, hold | Nothing. The headphones handle these themselves and never tell the phone. |
+
 ### Dart and Flutter ideas used here
 
 - **Widgets** are the building blocks of the screen. A `StatelessWidget` just draws its inputs. A `StatefulWidget` also has memory (a `State` object) that survives redraws, and calling `setState()` tells Flutter to redraw it.
