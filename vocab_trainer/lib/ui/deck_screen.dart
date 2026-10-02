@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 
 import '../data/deck_library.dart';
 import '../data/models.dart';
+import '../data/settings.dart';
 import '../scheduling/study_queues.dart';
 import 'due_label.dart';
 import 'start_session.dart';
@@ -22,14 +23,18 @@ class DeckScreen extends StatefulWidget {
     required this.library,
     required this.queues,
     required this.guard,
+    required this.settings,
     required this.deck,
+    required this.buildButtons,
     required this.buildSession,
   });
 
   final DeckLibrary library;
   final StudyQueues queues;
   final WorkloadGuard guard;
+  final Settings settings;
   final Deck deck;
+  final WidgetBuilder buildButtons;
   final SessionBuilder buildSession;
 
   @override
@@ -91,6 +96,8 @@ class _DeckScreenState extends State<DeckScreen> {
       plan: plan,
       queues: widget.queues,
       guard: widget.guard,
+      settings: widget.settings,
+      buildButtons: widget.buildButtons,
       buildSession: widget.buildSession,
     );
     // Reload to show the session's grades. Braces, not `=>` (see NOTES.md).

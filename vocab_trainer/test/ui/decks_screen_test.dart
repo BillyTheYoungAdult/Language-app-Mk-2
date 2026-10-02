@@ -43,8 +43,10 @@ void main() {
         library: library,
         queues: StudyQueues(store: store, settings: settings),
         guard: WorkloadGuard(store: store, settings: settings),
+        settings: settings,
         buildProbe: (_) => const Text(''),
         buildSettings: (_) => const Text(''),
+        buildButtons: (_) => const Text(''),
         buildSession: (_, _) => const Text(''),
       ),
     ));

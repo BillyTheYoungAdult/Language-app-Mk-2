@@ -6,6 +6,7 @@
 
 import 'package:flutter/foundation.dart';
 
+import '../controls/button_mapping.dart';
 import 'card_store.dart';
 
 /// DEBUG: a low default warning threshold, so the workload warning is easy
@@ -25,6 +26,10 @@ class Settings extends ChangeNotifier {
   static const _warningOnKey = 'workload_warning';
   static const _thresholdKey = 'workload_threshold';
   static const _gradeAnytimeKey = 'grade_anytime';
+  static const _buttonsKey = 'button_mapping';
+  static const _onScreenOnlyKey = 'on_screen_only';
+  static const _sessionsStartedKey = 'sessions_started';
+  static const _buttonsIntroDoneKey = 'buttons_intro_done';
 
   static const defaultThreshold = debugLowWarningThreshold ? 5 : 50;
 
@@ -39,6 +44,11 @@ class Settings extends ChangeNotifier {
     s._workloadWarning = (await store.getSetting(_warningOnKey)) != 'false';
     s._warningThreshold = await readInt(_thresholdKey) ?? defaultThreshold;
     s._gradeAnytime = (await store.getSetting(_gradeAnytimeKey)) == 'true';
+    s._buttonMapping = ButtonMapping.decode(await store.getSetting(_buttonsKey));
+    s._onScreenOnly = (await store.getSetting(_onScreenOnlyKey)) == 'true';
+    s._sessionsStarted = await readInt(_sessionsStartedKey) ?? 0;
+    s._buttonsIntroDone =
+        (await store.getSetting(_buttonsIntroDoneKey)) == 'true';
     return s;
   }
 
@@ -48,6 +58,10 @@ class Settings extends ChangeNotifier {
   bool _workloadWarning = true;
   int _warningThreshold = defaultThreshold;
   bool _gradeAnytime = false;
+  ButtonMapping _buttonMapping = ButtonMapping.defaults;
+  bool _onScreenOnly = false;
+  int _sessionsStarted = 0;
+  bool _buttonsIntroDone = false;
 
   /// When on, "your turn" counts down and then plays the answer. When off,
   /// it waits for play.
@@ -70,6 +84,20 @@ class Settings extends ChangeNotifier {
   /// end, so stray presses can't grade a card.
   bool get gradeAnytime => _gradeAnytime;
 
+  /// Which headphone/volume button press does what.
+  ButtonMapping get buttonMapping => _buttonMapping;
+
+  /// When on, headphone and phone buttons do nothing in sessions (and the
+  /// volume keys stay ordinary volume keys); only the screen controls work.
+  bool get onScreenOnly => _onScreenOnly;
+
+  /// How many sessions have been started from Review or Learn.
+  int get sessionsStarted => _sessionsStarted;
+
+  /// Whether to show the "your buttons" intro message: before the first two
+  /// sessions, until Customise buttons has been opened.
+  bool get showButtonsIntro => !_buttonsIntroDone && _sessionsStarted < 2;
+
   Future<void> setAutoPlay(bool value) =>
       _save(_autoPlayKey, value, () => _autoPlay = value);
 
@@ -87,6 +115,20 @@ class Settings extends ChangeNotifier {
 
   Future<void> setGradeAnytime(bool value) =>
       _save(_gradeAnytimeKey, value, () => _gradeAnytime = value);
+
+  Future<void> setButtonMapping(ButtonMapping value) =>
+      _save(_buttonsKey, value.encode(), () => _buttonMapping = value);
+
+  Future<void> setOnScreenOnly(bool value) =>
+      _save(_onScreenOnlyKey, value, () => _onScreenOnly = value);
+
+  /// Called each time a session starts from Review or Learn.
+  Future<void> recordSessionStart() => _save(
+      _sessionsStartedKey, _sessionsStarted + 1, () => _sessionsStarted++);
+
+  /// Called when the intro has done its job (Customise buttons was opened).
+  Future<void> markButtonsIntroDone() =>
+      _save(_buttonsIntroDoneKey, true, () => _buttonsIntroDone = true);
 
   /// Applies a change, redraws listeners, and saves it.
   Future<void> _save(String key, Object value, void Function() apply) async {

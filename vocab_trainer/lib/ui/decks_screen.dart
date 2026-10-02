@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../data/deck_library.dart';
 import '../data/models.dart';
+import '../data/settings.dart';
 import '../scheduling/study_queues.dart';
 import 'deck_screen.dart';
 import 'import_screen.dart';
@@ -18,19 +19,23 @@ class DecksScreen extends StatefulWidget {
     required this.library,
     required this.queues,
     required this.guard,
+    required this.settings,
     required this.buildProbe,
     required this.buildSettings,
+    required this.buildButtons,
     required this.buildSession,
   });
 
   final DeckLibrary library;
   final StudyQueues queues;
   final WorkloadGuard guard;
+  final Settings settings;
 
   /// Build the other screens. Passed in from main.dart, so these screens
-  /// don't need to know about the audio handler or the settings object.
+  /// don't need to know about the audio handler.
   final WidgetBuilder buildProbe;
   final WidgetBuilder buildSettings;
+  final WidgetBuilder buildButtons;
   final SessionBuilder buildSession;
 
   @override
@@ -88,6 +93,8 @@ class _DecksScreenState extends State<DecksScreen> {
       plan: plan,
       queues: widget.queues,
       guard: widget.guard,
+      settings: widget.settings,
+      buildButtons: widget.buildButtons,
       buildSession: widget.buildSession,
     );
     if (mounted) _reload();
@@ -150,7 +157,9 @@ class _DecksScreenState extends State<DecksScreen> {
                         library: widget.library,
                         queues: widget.queues,
                         guard: widget.guard,
+                        settings: widget.settings,
                         deck: deck,
+                        buildButtons: widget.buildButtons,
                         buildSession: widget.buildSession,
                       )),
                   onLearn: () => _start(

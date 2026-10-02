@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../data/models.dart';
+import '../data/settings.dart';
 import '../scheduling/study_queues.dart';
 import 'workload_warning.dart';
 
@@ -12,19 +13,63 @@ import 'workload_warning.dart';
 typedef SessionBuilder = Widget Function(
     SessionPlan plan, List<VocabCard> cards);
 
-/// Checks the workload warning (Learn only), fetches the first batch and
-/// opens the session. Does nothing if there are no cards or you hold off.
+/// Shows the buttons intro (first two sessions), checks the workload warning
+/// (Learn only), fetches the first batch and opens the session. Does nothing
+/// if there are no cards or you hold off.
 Future<void> startSession(
   BuildContext context, {
   required SessionPlan plan,
   required StudyQueues queues,
   required WorkloadGuard guard,
+  required Settings settings,
+  required WidgetBuilder buildButtons,
   required SessionBuilder buildSession,
 }) async {
+  if (settings.showButtonsIntro) {
+    await _showButtonsIntro(context, buildButtons);
+    if (!context.mounted) return;
+  }
   if (plan.kind == SessionKind.learn && !await guard.confirm(context)) return;
   final cards = await queues.batchFor(plan);
   if (cards.isEmpty || !context.mounted) return;
+  await settings.recordSessionStart();
+  if (!context.mounted) return;
   await Navigator.of(context).push(MaterialPageRoute<void>(
     builder: (_) => buildSession(plan, cards),
   ));
+}
+
+/// Before the first two sessions: explain the default buttons and offer
+/// Customise buttons. Afterwards, the session goes ahead either way.
+Future<void> _showButtonsIntro(
+    BuildContext context, WidgetBuilder buildButtons) async {
+  final customise = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Your hands-free buttons'),
+      content: const Text(
+          'During a session:\n'
+          '• Play/pause button: pause, continue, and hear the answer again\n'
+          '• Volume up: correct\n'
+          '• Volume down: wrong\n\n'
+          'If your headphones have different buttons, or these don\'t work '
+          'with them, you can choose your own in Settings → Customise '
+          'buttons.'),
+      actionsOverflowDirection: VerticalDirection.down,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Use these for now'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Customise buttons first'),
+        ),
+      ],
+    ),
+  );
+  if (customise == true && context.mounted) {
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: buildButtons));
+  }
 }

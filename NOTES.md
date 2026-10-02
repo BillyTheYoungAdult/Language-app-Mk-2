@@ -16,6 +16,35 @@ Plain-language explanations of how this project works, collected as we build it.
 
 The first build, or the first after adding packages, is slow because of the downloads and full compile. After that, results are cached and builds take well under a minute. **Hot reload** skips the build entirely: it sends only the changed Dart code to the running app.
 
+### Putting the app on a phone by hand (no developer mode needed)
+
+An Android app is a single file, an **APK**. You can install it on any Android phone without developer mode:
+
+1. **Build it** on the laptop, from `vocab_trainer/`: `flutter build apk --release`. The file appears at `vocab_trainer/build/app/outputs/flutter-apk/app-release.apk`. The first build takes a while; later ones are quicker.
+2. **Get the file onto the phone** by any route:
+   - A USB cable, in "File transfer" mode: copy it into the phone's Download folder.
+   - Email or a messaging app: send it to yourself or the other person.
+   - Google Drive or similar: upload, then download on the phone.
+3. **Install it.** On the phone, open the APK (from the Files app's Downloads, or straight from the email or chat).
+   - Android will say this app isn't allowed to install unknown apps and offer **Settings**. Turn on **Allow from this source** for that app (Files, Chrome, Gmail...), go back, and tap **Install**.
+   - **Google Play Protect** may warn that the app is from an unknown developer. That's because it didn't come from the Play Store. Tap **More details → Install anyway**.
+   - Afterwards you can switch "Allow from this source" back off.
+4. **Updates:** install a newer APK the same way. It replaces the old app and keeps its data, as long as both were built on this laptop. (Both are signed with the same key; see below.)
+
+**Signing.** Android only accepts an update if it's signed with the same key as the installed app. For now, release builds use this laptop's debug key (`~/.android/debug.keystore`). That's fine for testing with friends, but if the laptop dies, so does the key. Before any wider release we'd create a proper release key and keep it backed up.
+
+**Before giving it to other people**, switch off the two debug values (see `CLAUDE.md`): the 10 s / 30 s learning steps and the workload threshold of 5.
+
+### Developer mode on someone else's phone
+
+You don't need it to install the app; the APK route above is enough. It's only needed to run the app from the laptop (F5 / `flutter run`) or to read its logs. If you do use it:
+
+- **Turning on Developer options** (tapping Build number 7 times) changes nothing by itself. It only unlocks a hidden settings menu.
+- **Only touch USB debugging / Wireless debugging** in that menu. The other settings there (animation speeds, background limits, and so on) really can change how the phone behaves, so leave them alone.
+- **While USB debugging is on,** a computer the owner has approved (the "Allow USB debugging?" prompt) can install apps and read logs. Only approve your own laptop.
+- **Some banking and payment apps** refuse to open while developer options or USB debugging is on.
+- **Afterwards,** switch Developer options off with the switch at the top of that menu. That turns everything in it off again.
+
 **Wireless debugging** switches itself off whenever the phone leaves Wi-Fi or restarts. If `flutter devices` doesn't list the phone, turn it back on in Developer options → Wireless debugging. The laptop is already paired, so it reconnects on its own.
 
 ## Step 1: the controls probe
@@ -311,3 +340,76 @@ Your phone's database was created by step 2's code (version 1). Step 5 needs new
 ### A subtle bug avoided
 
 "Learn 10 more" replaces the finished session screen with a fresh one. Flutter tidies up the old screen a moment *after* the new one has started, and the old screen's clean-up stops the shared audio player. Done in that order, it would have silenced the new session's first prompt. So the old screen hands back the player and media session *before* the new one opens, and its later clean-up does nothing (`_shutDownSession` only acts once).
+
+## Step 6: Customise buttons
+
+### What it does
+
+**Settings → Customise buttons** lists the four things a button can do, with the button currently assigned to each:
+
+| Action | Default |
+|---|---|
+| Play/pause | Play/pause button |
+| Correct | Volume up |
+| Wrong | Volume down |
+| Replay card | None (on-screen only) |
+
+- **Change:** tap **Change** next to an action and press the button you want. The app shows what it heard ("play/pause button, double-press"), and you choose **Use this** or **Try again**.
+- **Map commands:** walks through all four in turn.
+  - Each core action has **Keep current**.
+  - Replay card has **I don't need this**, which keeps it on screen only.
+  - A press is refused only if a command *already set in this walk* uses it. So with the defaults you can give volume down to Correct; when Wrong's turn comes, you pick something new.
+  - Nothing is saved until the walk ends, so backing out halfway changes nothing.
+- **Change** next to one command refuses any press another command uses.
+- **Reset to defaults** restores the table above.
+- **On-screen buttons only** (off by default): headphone and phone buttons do nothing in sessions, and the volume keys just change the loudness.
+
+**What counts as a button:** a physical button (play/pause, next, previous, volume up, volume down) plus a **single, double or triple press**. A one-button headset can therefore cover everything, e.g. single = play/pause, double = correct, triple = wrong.
+
+**Rules:**
+- **Nothing arrives:** if no press arrives within 10 seconds, the app says so and suggests another button.
+- **Duplicates:** a press that's already used by another action is refused.
+- **Volume keys** are only taken over during a session if your mapping uses them. Taking them over means they stop changing the loudness, so if they aren't needed as buttons, the app leaves them working as normal volume keys.
+- **The 🔊 button:** while the volume keys are taken over, a small 🔊 button sits at the left of the session screen.
+  - **Tapping it** gives the keys back as normal volume keys for the rest of that session, so they change the loudness and no longer grade. Tap again to undo.
+  - **A bubble** (a Flutter `Tooltip` shown on demand) says which mode is on, and the button is filled while the keys are normal volume keys.
+  - **The next session** starts with your mapping as usual.
+- **Waiting for a double-press:** a button with a double- or triple-press mapped waits about 0.4 s after each press, to see whether another follows. Buttons without one react instantly.
+- **Intro message:** before your first and second sessions, a message explains the default buttons and points to Customise buttons. It stops once you've opened that screen.
+
+### The "Map commands" volume-key bug, and leases
+
+At first, "Set up all" (now "Map commands") didn't hear the volume keys, though changing one command at a time did. Each step is its own screen. When you finished a step, the next screen claimed the media session and switched volume-key capture on. Then Flutter tidied up the *previous* screen, whose clean-up released the session and switched capture off again. It's the same race as the "Learn 10 more" bug in step 5b.
+
+The fix: `AppAudioHandler.activate` now hands each screen a **lease** (a number), and `deactivate(lease)` only works for the latest lease. An old screen's late clean-up can no longer undo a newer screen's claim. That fixes this whole class of bug for every screen, not just one.
+
+### How it works
+
+```
+media session ─► AppAudioHandler.inputs ─► PressDetector ─► ButtonPress ─► ButtonMapping ─► Command
+ (raw signals)                              (volume repeats,  ("volume up,    (your choices)  (Grade, ...)
+                                             multi-presses)    double")
+```
+
+- **`PressDetector`** turns raw signals into presses. It ignores volume-key repeats while a key is held, and counts presses of the same button that come within 0.4 s of each other. The probe findings in this file are what made both rules possible.
+- **`ButtonMapping`** is plain data: action → press. It's saved in the settings table as text like `correct=volumeUp:1;wrong=volumeDown:1`.
+- **`MediaButtonCommandSource`** now just runs presses through the detector and looks them up in your mapping. It replaces the fixed list from step 3, including the temporary "Bluetooth next = correct".
+- **The capture screen** uses the same detector, set to wait for up to three presses on every button. Like the probe, it plays the quiet tick so Android sends the buttons to the app.
+
+### The files
+
+| File | What it does |
+|---|---|
+| `lib/controls/button_mapping.dart` | `PhysicalButton`, `ButtonPress`, `ControlAction`, `ButtonMapping` (defaults, lookups, saving). |
+| `lib/controls/press_detector.dart` | Raw signals → presses (volume repeats, single/double/triple). |
+| `lib/session/command_sources.dart` | The headphone source now uses your mapping. |
+| `lib/ui/buttons_screen.dart` | The Customise buttons screen and the "press the button you want" screen. |
+| `lib/data/settings.dart` | Saves the mapping, the launch count and whether the intro is done. |
+| `lib/ui/decks_screen.dart` | Shows the intro message on the first two launches. |
+| `test/controls/`, `test/session/command_sources_test.dart` | The mapping, the detector (with timers the test fires by hand) and the commands. |
+
+### Dart ideas used in step 6
+
+- **Custom equality:** `ButtonPress` overrides `==` and `hashCode`, so two presses with the same button and count are equal. That's like `@dataclass(frozen=True)` in Python, which gives you `__eq__` and `__hash__`.
+- **`enum.values.byName('volumeUp')`** turns saved text back into an enum value, like `PhysicalButton['volumeUp']` in Python.
+- **Async streams in tests:** a normal `StreamController` delivers events on the next turn of the event loop, so a test has to let that turn happen (`await Future.delayed(Duration.zero)`) before checking. Three tests failed until they did.

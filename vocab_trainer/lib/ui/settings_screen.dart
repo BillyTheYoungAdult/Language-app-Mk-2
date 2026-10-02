@@ -5,9 +5,17 @@ import 'package:flutter/material.dart';
 import '../data/settings.dart';
 
 class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key, required this.settings});
+  const SettingsScreen({
+    super.key,
+    required this.settings,
+    required this.buildButtons,
+  });
 
   final Settings settings;
+
+  /// Builds the Customise buttons screen (it needs the audio handler, which
+  /// this screen doesn't).
+  final WidgetBuilder buildButtons;
 
   @override
   Widget build(BuildContext context) {
@@ -18,6 +26,15 @@ class SettingsScreen extends StatelessWidget {
         listenable: settings,
         builder: (context, _) => ListView(
           children: [
+            const _Heading('Buttons'),
+            ListTile(
+              title: const Text('Customise buttons'),
+              subtitle: const Text(
+                  'Choose which headphone or phone button does what.'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context)
+                  .push(MaterialPageRoute<void>(builder: buildButtons)),
+            ),
             const _Heading('Sessions'),
             _SliderTile(
               title: 'Cards per session',

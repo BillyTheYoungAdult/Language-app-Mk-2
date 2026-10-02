@@ -28,6 +28,9 @@ class _ProbeScreenState extends State<ProbeScreen> {
   bool _running = false;
   bool _captureVolumeKeys = true;
 
+  /// Our lease on the media session while running (see AppAudioHandler).
+  int? _lease;
+
   /// The last system volume seen, so a change can be logged as up or down.
   double? _lastSystemVolume;
 
@@ -57,7 +60,7 @@ class _ProbeScreenState extends State<ProbeScreen> {
     HardwareKeyboard.instance.removeHandler(_onKeyEvent);
     VolumeController.instance.removeListener();
     // Leaving the probe screen stops the tick and releases the media session.
-    if (_running) widget.handler.deactivate();
+    if (_running) widget.handler.deactivate(_lease);
     super.dispose();
   }
 
@@ -95,12 +98,12 @@ class _ProbeScreenState extends State<ProbeScreen> {
   Future<void> _toggleRunning() async {
     final handler = widget.handler;
     if (_running) {
-      await handler.deactivate();
+      await handler.deactivate(_lease);
       widget.log.add(ProbeChannel.info, 'probe stopped');
     } else {
       // Claim the media session and loop the quiet tick, so Android routes
       // headphone buttons here, even with the screen locked.
-      handler.activate(
+      _lease = handler.activate(
         title: 'Controls probe',
         captureVolumeKeys: _captureVolumeKeys,
       );

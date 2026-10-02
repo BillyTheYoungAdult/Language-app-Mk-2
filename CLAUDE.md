@@ -2,7 +2,7 @@
 
 Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
 
-**Status:** steps 0–5 and 5b done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS, queues and workload in `lib/scheduling/`; screens in `lib/ui/`). Two DEBUG values are still on (see Scheduling). Next: roadmap step 6. Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
+**Status:** steps 0–5 and 5b done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS, queues and workload in `lib/scheduling/`; screens in `lib/ui/`). Roadmap steps 0–6 done (button mapping in `lib/controls/`). Two DEBUG values are still on (see Scheduling); switch them off before real use or sharing. Next: pick from "Later". Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
 
 ## What we're building
 
@@ -115,11 +115,17 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
 
 - **Defaults:** volume up = correct, volume down = wrong, play/pause = pause/continue.
 - **"Customise buttons"** (roadmap step 6): the app asks me to press the button I want for each command in turn and saves the result. No mapping is hard-coded beyond the defaults, which also settles the old double-press-vs-replay question: the user decides.
+  - Mappable: Play/pause, Correct, Wrong, Replay card. Replay is on-screen only by default; the wizard offers it with an "I don't need this" button (explains it stays on screen).
+  - A "button" is a physical button (play/pause, next, previous, volume up/down) plus a single, double or triple press.
+  - Intro message before the 1st and 2nd sessions (in case it was skipped) explaining the defaults and pointing to Settings → Customise buttons; not shown again once that screen has been opened.
+  - "Map commands" walks through all four; a press only clashes with commands already set in the walk (later ones get set anyway), and nothing is saved until the walk ends. "Change" on one command clashes with all others.
+  - "On-screen buttons only" (off by default): headphone/phone buttons do nothing in sessions and volume keys aren't captured.
+  - Screens claim the shared media session with a lease (`AppAudioHandler.activate` returns it); only the current lease can release it, because Flutter disposes a replaced screen *after* its replacement has started.
 - The wizard must handle a button that never arrives (time out and suggest another), refuse duplicate assignments, and offer "reset to defaults". On-screen controls always work.
 - A mapped double-press delays that button's single press (~400 ms) while waiting for a second press. Only wait when a double-press of that button is mapped.
 - Merge near-simultaneous signals from different channels into one press (with the app on screen, a volume key arrives on channels 2 and 4).
 - Volume keys while capturing (channel 2): a tap sends `raise`/`lower` then `same` a few ms later; a hold sends one, then repeats every ~50 ms after ~250 ms, then `same` on release. `same` = key released. Ignore repeats so a hold counts once.
-- Remote volume side effect: the hardware volume keys stop changing loudness during a session, so loudness is set beforehand or in-app. Only capture them when they're mapped.
+- Remote volume side effect: the hardware volume keys stop changing loudness during a session, so loudness is set beforehand or in-app: a small 🔊 button on the session screen (shown only while the keys are captured) hands them back as normal volume keys for the rest of that session, tap again to undo, with a bubble saying which mode is on. Only capture them when they're mapped.
 - Android can't tell which device sent a media button, so one mapping applies to whatever is connected.
 - Probe findings per device are in `NOTES.md`.
 - Later idea: headphones as the controller while sound plays from the phone speaker or a car (the car's steering-wheel buttons send the same media commands).
@@ -147,7 +153,7 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
 - [x] 3. Session player: state machine with play/pause only; background playback via `audio_service` + `just_audio`
 - [x] 4. Grading via the mapped buttons + review logging
 - [x] 5. FSRS scheduling, daily queue, settings (auto-play, countdown, new cards per day)
-- [ ] 6. "Customise buttons" wizard (default mapping + press-to-assign, built on the probe's listeners)
+- [x] 6. "Customise buttons" wizard (default mapping + press-to-assign, built on the probe's listeners)
 - Later: a bar chart of reviews due per day over the coming week, viewable any time; a short animation and sound when a card is graded correct; an option to change how cards are ordered for review (now: due order); an option to exclude decks from "Review all decks"; "continuous mode" (a setting): Review plays every due card until done or you quit, instead of N at a time; when you start a 3rd "Review all" session in a row, a pop-up offers to turn it on (and says it can be turned off in Settings), and "yes" goes straight into continuous mode; voice commands + mic choice; in-app recording; per-card history strip (green/red lines in chronological order, drawn from `reviews`); AI vocab lists; pronunciation grading
 
 ## Planned packages

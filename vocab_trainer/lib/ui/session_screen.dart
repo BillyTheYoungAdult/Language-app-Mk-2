@@ -7,7 +7,6 @@ import 'dart:async';
 import 'package:async/async.dart';
 import 'package:flutter/material.dart';
 import 'package:fsrs/fsrs.dart' show Rating;
-import 'package:volume_controller/volume_controller.dart';
 
 import '../audio/app_audio_handler.dart';
 import '../data/deck_library.dart';
@@ -57,9 +56,6 @@ class _SessionScreenState extends State<SessionScreen> {
   late final StreamSubscription<Command> _commands;
   int? _shownCardNumber;
 
-  /// The phone's media volume (0 to 1), for the slider. Null until read.
-  double? _volume;
-
   /// Once finished: how many cards the plan still has (for "N more"), or
   /// null while that's being counted.
   int? _remaining;
@@ -72,19 +68,37 @@ class _SessionScreenState extends State<SessionScreen> {
   /// True once the session has let go of the audio player and media session.
   bool _shutDown = false;
 
+  /// Our lease on the media session (see AppAudioHandler.activate).
+  late final int _lease;
+
+  /// Whether your mapping uses the volume keys as buttons this session (so
+  /// they don't change the loudness, and the volume button is shown).
+  late final bool _volumeKeysCaptured;
+
+  /// True after tapping the volume button: the keys are normal volume keys
+  /// for the rest of this session.
+  bool _volumeKeysAsVolume = false;
+
+  /// Lets the code show the volume button's bubble on demand. A GlobalKey is
+  /// a handle on one particular widget, like keeping a reference to it.
+  final _volumeBubble = GlobalKey<TooltipState>();
+
   @override
   void initState() {
     super.initState();
     final handler = widget.handler;
+    final mapping = widget.settings.buttonMapping;
+    // "On-screen buttons only": headphone and phone buttons do nothing.
+    final useButtons = !widget.settings.onScreenOnly;
 
-    // Claim the media session so headphone buttons come to us and the
-    // session survives the screen locking. Volume keys are captured, because
-    // volume up/down are the grade buttons; the slider below sets loudness.
-    handler.activate(title: widget.plan.title, captureVolumeKeys: true);
-    VolumeController.instance.showSystemUI = false;
-    VolumeController.instance.getVolume().then((volume) {
-      if (mounted) setState(() => _volume = volume);
-    });
+    // Claim the media session so the session survives the screen locking
+    // (and headphone buttons come to us). Volume keys are captured only if
+    // your button mapping uses them; then the volume button sets loudness.
+    _volumeKeysCaptured = useButtons && mapping.usesVolumeKeys;
+    _lease = handler.activate(
+      title: widget.plan.title,
+      captureVolumeKeys: _volumeKeysCaptured,
+    );
 
     final settings = widget.settings;
     // `late final` fields like _controller are set once, here, before first
@@ -106,7 +120,7 @@ class _SessionScreenState extends State<SessionScreen> {
     // handler. Adding voice commands later means adding one more source here.
     _commands = StreamGroup.merge([
       _screenSource.commands,
-      MediaButtonCommandSource(handler.inputs).commands,
+      if (useButtons) MediaButtonCommandSource(handler.inputs, mapping).commands,
     ]).listen(_controller.handle);
 
     _controller.start();
@@ -131,8 +145,7 @@ class _SessionScreenState extends State<SessionScreen> {
     await _controller.close();
     await _screenSource.close();
     // Releasing the session also gives the volume keys back to Android.
-    await widget.handler.deactivate();
-    VolumeController.instance.showSystemUI = true;
+    await widget.handler.deactivate(_lease);
   }
 
   /// Runs once when the session finishes: count what's left, and after a
@@ -217,11 +230,6 @@ class _SessionScreenState extends State<SessionScreen> {
       content: Text('Done. You can turn this off again in Settings '
           '("Grade at any time").'),
     ));
-  }
-
-  void _setVolume(double volume) {
-    setState(() => _volume = volume);
-    VolumeController.instance.setVolume(volume);
   }
 
   /// Shows the current card in the notification and on the lock screen.
@@ -332,24 +340,67 @@ class _SessionScreenState extends State<SessionScreen> {
               ],
             ),
           ),
-          TextButton.icon(
-            icon: const Icon(Icons.replay),
-            label: const Text('Replay card'),
-            onPressed: () => _screenSource.press(const Replay()),
-          ),
-          if (_volume != null)
-            Row(
-              children: [
-                const Icon(Icons.volume_down),
-                Expanded(
-                  child: Slider(value: _volume!, onChanged: _setVolume),
+          // Replay card in the middle; the small volume button on the left
+          // when the volume keys are busy being session buttons. The empty
+          // box on the right balances it, so Replay stays centred.
+          Row(
+            children: [
+              SizedBox(
+                width: 48,
+                child: _volumeKeysCaptured ? _buildVolumeButton() : null,
+              ),
+              Expanded(
+                child: Center(
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.replay),
+                    label: const Text('Replay card'),
+                    onPressed: () => _screenSource.press(const Replay()),
+                  ),
                 ),
-                const Icon(Icons.volume_up),
-              ],
-            ),
+              ),
+              const SizedBox(width: 48),
+            ],
+          ),
         ],
       ),
     );
+  }
+
+  /// The small volume button. While your mapping uses the volume keys as
+  /// session buttons, they don't change the loudness; tapping this hands
+  /// them back to Android as normal volume keys for the rest of the session
+  /// (tap again to undo), and a bubble beside it says which mode you're in.
+  Widget _buildVolumeButton() {
+    final asVolume = _volumeKeysAsVolume;
+    return Tooltip(
+      key: _volumeBubble,
+      // Only shown when we ask (after a tap), not on long-press or hover.
+      triggerMode: TooltipTriggerMode.manual,
+      showDuration: const Duration(seconds: 3),
+      message: asVolume
+          ? 'Volume keys now change the loudness. Tap again to use them as '
+              'buttons.'
+          : 'Volume keys are buttons again (Correct/Wrong).',
+      child: asVolume
+          // Filled while the keys are normal volume keys, so you can see the
+          // mode at a glance.
+          ? IconButton.filledTonal(
+              icon: const Icon(Icons.volume_up),
+              onPressed: _toggleVolumeKeys,
+            )
+          : IconButton(
+              icon: const Icon(Icons.volume_up),
+              onPressed: _toggleVolumeKeys,
+            ),
+    );
+  }
+
+  void _toggleVolumeKeys() {
+    setState(() => _volumeKeysAsVolume = !_volumeKeysAsVolume);
+    widget.handler.setCaptureVolumeKeys(!_volumeKeysAsVolume);
+    // Show the bubble once the button has redrawn with its new message.
+    WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _volumeBubble.currentState?.ensureTooltipVisible());
   }
 
   Widget _buildFinished(BuildContext context) {

@@ -15,6 +15,7 @@ import 'probe/probe_screen.dart';
 import 'scheduling/card_scheduler.dart';
 import 'scheduling/study_queues.dart';
 import 'session/review_recorder.dart';
+import 'ui/buttons_screen.dart';
 import 'ui/decks_screen.dart';
 import 'ui/session_screen.dart';
 import 'ui/settings_screen.dart';
@@ -80,6 +81,9 @@ class VocabTrainerApp extends StatelessWidget {
   /// The probe's log. Kept here so it survives leaving the probe screen.
   final ProbeLog log;
 
+  Widget _buildButtons(BuildContext context) =>
+      ButtonsScreen(settings: settings, handler: handler);
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -89,8 +93,13 @@ class VocabTrainerApp extends StatelessWidget {
         library: library,
         queues: queues,
         guard: guard,
+        settings: settings,
         buildProbe: (_) => ProbeScreen(log: log, handler: handler),
-        buildSettings: (_) => SettingsScreen(settings: settings),
+        buildSettings: (_) => SettingsScreen(
+          settings: settings,
+          buildButtons: _buildButtons,
+        ),
+        buildButtons: _buildButtons,
         buildSession: (plan, cards) => SessionScreen(
           plan: plan,
           cards: cards,

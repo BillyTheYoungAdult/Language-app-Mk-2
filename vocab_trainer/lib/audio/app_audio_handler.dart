@@ -98,19 +98,30 @@ class AppAudioHandler extends BaseAudioHandler {
   static const _remoteVolume = 5;
   static const _remoteMaxVolume = 10;
 
+  /// Which screen currently holds the media session (see [activate]).
+  int _lease = 0;
+
   /// Claims the media session, so Android routes headphone buttons here and
   /// keeps the app running with the screen locked. [title] and [subtitle]
   /// show in the notification and on the lock screen.
+  ///
+  /// Returns a *lease*: a number the screen hands back to [deactivate]. Only
+  /// the screen holding the latest lease can release the session. This
+  /// matters when one screen replaces another (e.g. "Map commands" moving to
+  /// the next command): Flutter cleans up the old screen *after* the new one
+  /// has claimed the session, and without leases that clean-up would release
+  /// the new screen's session.
   ///
   /// The session is reported as "playing" until [deactivate], even during
   /// silent gaps such as the "your turn" countdown or a pause. If it reported
   /// "paused", Android could stop the background service and the app could
   /// be closed while you're mid-session.
-  void activate({
+  int activate({
     required String title,
     String? subtitle,
     required bool captureVolumeKeys,
   }) {
+    _lease++;
     setNowPlaying(title: title, subtitle: subtitle);
     setCaptureVolumeKeys(captureVolumeKeys);
     playbackState.add(PlaybackState(
@@ -128,14 +139,18 @@ class AppAudioHandler extends BaseAudioHandler {
         MediaAction.rewind,
       },
     ));
+    return _lease;
   }
 
   /// Updates what the notification and lock screen show.
   void setNowPlaying({required String title, String? subtitle}) =>
       mediaItem.add(MediaItem(id: 'now-playing', title: title, artist: subtitle));
 
-  /// Stops playback and releases the media session and its notification.
-  Future<void> deactivate() async {
+  /// Stops playback and releases the media session and its notification, if
+  /// [lease] (from [activate]) is still the current one. Without a lease it
+  /// always releases (used when the app is swiped away).
+  Future<void> deactivate([int? lease]) async {
+    if (lease != null && lease != _lease) return; // Someone newer holds it.
     await _player.stop();
     androidPlaybackInfo.add(LocalAndroidPlaybackInfo());
     // processingState idle tells audio_service to remove the notification

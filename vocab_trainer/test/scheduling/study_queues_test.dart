@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fsrs/fsrs.dart' show Rating;
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:vocab_trainer/controls/button_mapping.dart';
 import 'package:vocab_trainer/data/card_store.dart';
 import 'package:vocab_trainer/data/database.dart';
 import 'package:vocab_trainer/data/models.dart';
@@ -174,6 +175,36 @@ void main() {
     expect(reloaded.warningThreshold, 40);
     expect(reloaded.workloadWarning, isFalse);
     expect(reloaded.gradeAnytime, isTrue);
+  });
+
+  test('button settings are saved; the intro shows before sessions 1 and 2',
+      () async {
+    expect(settings.buttonMapping.assignments,
+        ButtonMapping.defaults.assignments);
+    expect(settings.onScreenOnly, isFalse);
+    await settings.setButtonMapping(ButtonMapping.defaults
+        .withAssignment(ControlAction.replay,
+            const ButtonPress(PhysicalButton.next)));
+    await settings.setOnScreenOnly(true);
+
+    expect(settings.showButtonsIntro, isTrue); // Before the first session.
+    await settings.recordSessionStart();
+    expect(settings.showButtonsIntro, isTrue); // Before the second.
+    await settings.recordSessionStart();
+    expect(settings.showButtonsIntro, isFalse); // Not before the third.
+
+    final reloaded = await Settings.load(store);
+    expect(reloaded.buttonMapping.pressFor(ControlAction.replay),
+        const ButtonPress(PhysicalButton.next));
+    expect(reloaded.onScreenOnly, isTrue);
+    expect(reloaded.sessionsStarted, 2);
+  });
+
+  test('opening Customise buttons stops the intro early', () async {
+    await settings.markButtonsIntroDone();
+
+    expect(settings.showButtonsIntro, isFalse);
+    expect((await Settings.load(store)).showButtonsIntro, isFalse);
   });
 
   test('debug threshold is on (switch off before real use)', () {
