@@ -302,6 +302,12 @@ Your phone's database was created by step 2's code (version 1). Step 5 needs new
 | `lib/ui/session_screen.dart` | End screen with "N more"; the warning after a Learn session. |
 | `lib/data/settings.dart`, `lib/ui/settings_screen.dart` | Cards per session, warning on/off, threshold; "new cards per day" removed. |
 
+### Grade at any time (added after 5b)
+
+- **The setting:** "Grade at any time" (off by default) lets Correct/Wrong count at any point in a card, from the screen *and* the headphones or volume keys. With it off, grades only count once the answer has played.
+- **The pop-up:** tapping the greyed-out ✓/✗ buttons offers to turn it on, and if you say yes, tells you it can be turned off again in Settings. A disabled Flutter button ignores taps, so they "fall through" to a `GestureDetector` wrapped around the buttons, which catches them.
+- **The safeguard:** with early grading on, a fast double press could grade one card and then instantly grade the next. While one grade is being saved, any second grade is ignored (`_grading` in the controller); a `finally` block makes sure that guard always switches back off.
+
 ### A subtle bug avoided
 
 "Learn 10 more" replaces the finished session screen with a fresh one. Flutter tidies up the old screen a moment *after* the new one has started, and the old screen's clean-up stops the shared audio player. Done in that order, it would have silenced the new session's first prompt. So the old screen hands back the player and media session *before* the new one opens, and its later clean-up does nothing (`_shutDownSession` only acts once).

@@ -14,7 +14,8 @@
 //
 // * A grade counts once the card's answer has played to the end at least
 //   once, so it also counts while you replay the answer (or the card). Before
-//   that, stray presses do nothing.
+//   that, stray presses do nothing, unless the "grade at any time" setting
+//   is on ([allowEarlyGrades]), when a grade counts at any point in the card.
 //
 // Replay restarts the card from its prompt. Which card comes next is up to
 // the SessionQueue (wrong cards come back); when it has nothing left, the
@@ -57,6 +58,7 @@ class SessionController extends ChangeNotifier {
     required this._resolvePath,
     this.countdownSeconds = 4,
     this.autoPlay = true,
+    this._allowEarlyGrades = false,
     this._periodicTimer = Timer.periodic,
     this._clock = DateTime.now,
   }) {
@@ -87,6 +89,20 @@ class SessionController extends ChangeNotifier {
   /// Whether the current card's answer has played to the end at least once.
   bool _answerHeard = false;
 
+  /// True from a grade until the next card has started, so a quick second
+  /// press can't grade the next card by accident.
+  bool _grading = false;
+
+  bool _allowEarlyGrades;
+
+  /// The "grade at any time" setting. Can change mid-session (the session
+  /// screen offers to turn it on).
+  bool get allowEarlyGrades => _allowEarlyGrades;
+  set allowEarlyGrades(bool value) {
+    _allowEarlyGrades = value;
+    notifyListeners();
+  }
+
   int _correctCount = 0;
   int _wrongCount = 0;
 
@@ -107,7 +123,10 @@ class SessionController extends ChangeNotifier {
   int? get countdownRemaining => _countdownRemaining;
 
   /// Whether a grade would count right now.
-  bool get canGrade => _answerHeard && _phase != SessionPhase.finished;
+  bool get canGrade =>
+      (_answerHeard || _allowEarlyGrades) &&
+      !_grading &&
+      _phase != SessionPhase.finished;
 
   int get correctCount => _correctCount;
   int get wrongCount => _wrongCount;
@@ -159,18 +178,26 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> _grade(Grade grade) async {
-    if (!canGrade) return; // Too early: a stray press.
+    if (!canGrade) return; // Too early (a stray press), or already grading.
     final card = _current!;
     // Close the gate at once, so a second quick press can't grade twice.
+    _grading = true;
     _answerHeard = false;
     if (grade.rating == Rating.again) {
       _wrongCount++;
     } else {
       _correctCount++;
     }
-    final updated = await _recorder.record(card, grade, _clock());
-    _queue.graded(updated); // It may come back later this session.
-    await _nextCard();
+    try {
+      final updated = await _recorder.record(card, grade, _clock());
+      _queue.graded(updated); // It may come back later this session.
+      await _nextCard();
+    } finally {
+      // `finally` runs even if saving failed, like Python's try/finally, so
+      // grading can never stay switched off.
+      _grading = false;
+      notifyListeners();
+    }
   }
 
   Future<void> _nextCard() async {

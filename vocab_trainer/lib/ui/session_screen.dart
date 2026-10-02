@@ -96,6 +96,7 @@ class _SessionScreenState extends State<SessionScreen> {
       resolvePath: (relative) => widget.library.audioFile(relative).path,
       countdownSeconds: settings.countdownSeconds,
       autoPlay: settings.autoPlay,
+      allowEarlyGrades: settings.gradeAnytime,
     );
     _controller
       ..addListener(_updateLockScreen)
@@ -184,6 +185,40 @@ class _SessionScreenState extends State<SessionScreen> {
     ));
   }
 
+  /// Tapped a greyed-out grade button: offer to allow grading at any time.
+  Future<void> _offerEarlyGrading() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Grade before the answer?'),
+        content: const Text(
+            'Right now Correct and Wrong (on screen and on your headphones) '
+            'only work once the answer has played to the end, so stray '
+            'presses can\'t grade a card. Would you like to be able to grade '
+            'at any time?'),
+        actionsOverflowDirection: VerticalDirection.down,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('No, keep it as it is'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Yes, let me grade at any time'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
+    await widget.settings.setGradeAnytime(true);
+    _controller.allowEarlyGrades = true;
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Done. You can turn this off again in Settings '
+          '("Grade at any time").'),
+    ));
+  }
+
   void _setVolume(double volume) {
     setState(() => _volume = volume);
     VolumeController.instance.setVolume(volume);
@@ -263,32 +298,39 @@ class _SessionScreenState extends State<SessionScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          // The grade buttons only work once the answer has played; until
-          // then they are greyed out (onPressed: null disables a button).
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.close),
-                  label: const Text('Wrong'),
-                  onPressed: c.canGrade
-                      ? () => _screenSource
-                          .press(const Grade(Rating.again, InputMethod.button))
-                      : null,
+          // The grade buttons only work once the answer has played (unless
+          // "grade at any time" is on); until then they are greyed out
+          // (onPressed: null disables a button). A disabled button ignores
+          // taps, so they fall through to this GestureDetector, which offers
+          // to turn on grading at any time.
+          GestureDetector(
+            onTap:
+                c.canGrade || c.allowEarlyGrades ? null : _offerEarlyGrading,
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.close),
+                    label: const Text('Wrong'),
+                    onPressed: c.canGrade
+                        ? () => _screenSource.press(
+                            const Grade(Rating.again, InputMethod.button))
+                        : null,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: FilledButton.icon(
-                  icon: const Icon(Icons.check),
-                  label: const Text('Correct'),
-                  onPressed: c.canGrade
-                      ? () => _screenSource
-                          .press(const Grade(Rating.good, InputMethod.button))
-                      : null,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.check),
+                    label: const Text('Correct'),
+                    onPressed: c.canGrade
+                        ? () => _screenSource.press(
+                            const Grade(Rating.good, InputMethod.button))
+                        : null,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           TextButton.icon(
             icon: const Icon(Icons.replay),

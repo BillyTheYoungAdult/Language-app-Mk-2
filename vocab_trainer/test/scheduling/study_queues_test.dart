@@ -165,12 +165,15 @@ void main() {
     await settings.setCardsPerSession(7);
     await settings.setWarningThreshold(40);
     await settings.setWorkloadWarning(false);
+    expect(settings.gradeAnytime, isFalse); // Off by default.
+    await settings.setGradeAnytime(true);
 
     final reloaded = await Settings.load(store);
 
     expect(reloaded.cardsPerSession, 7);
     expect(reloaded.warningThreshold, 40);
     expect(reloaded.workloadWarning, isFalse);
+    expect(reloaded.gradeAnytime, isTrue);
   });
 
   test('debug threshold is on (switch off before real use)', () {

@@ -24,6 +24,7 @@ class Settings extends ChangeNotifier {
   static const _cardsPerSessionKey = 'cards_per_session';
   static const _warningOnKey = 'workload_warning';
   static const _thresholdKey = 'workload_threshold';
+  static const _gradeAnytimeKey = 'grade_anytime';
 
   static const defaultThreshold = debugLowWarningThreshold ? 5 : 50;
 
@@ -37,6 +38,7 @@ class Settings extends ChangeNotifier {
     s._cardsPerSession = await readInt(_cardsPerSessionKey) ?? 10;
     s._workloadWarning = (await store.getSetting(_warningOnKey)) != 'false';
     s._warningThreshold = await readInt(_thresholdKey) ?? defaultThreshold;
+    s._gradeAnytime = (await store.getSetting(_gradeAnytimeKey)) == 'true';
     return s;
   }
 
@@ -45,6 +47,7 @@ class Settings extends ChangeNotifier {
   int _cardsPerSession = 10;
   bool _workloadWarning = true;
   int _warningThreshold = defaultThreshold;
+  bool _gradeAnytime = false;
 
   /// When on, "your turn" counts down and then plays the answer. When off,
   /// it waits for play.
@@ -62,6 +65,11 @@ class Settings extends ChangeNotifier {
   /// Warn when any of the next few days has this many reviews due, or more.
   int get warningThreshold => _warningThreshold;
 
+  /// When on, a grade counts at any point in a card, from any input. When
+  /// off (the default), grades only count once the answer has played to the
+  /// end, so stray presses can't grade a card.
+  bool get gradeAnytime => _gradeAnytime;
+
   Future<void> setAutoPlay(bool value) =>
       _save(_autoPlayKey, value, () => _autoPlay = value);
 
@@ -76,6 +84,9 @@ class Settings extends ChangeNotifier {
 
   Future<void> setWarningThreshold(int value) =>
       _save(_thresholdKey, value, () => _warningThreshold = value);
+
+  Future<void> setGradeAnytime(bool value) =>
+      _save(_gradeAnytimeKey, value, () => _gradeAnytime = value);
 
   /// Applies a change, redraws listeners, and saves it.
   Future<void> _save(String key, Object value, void Function() apply) async {

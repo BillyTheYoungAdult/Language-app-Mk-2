@@ -115,7 +115,11 @@ void main() {
     timer = null;
   });
 
-  SessionController make({int cards = 2, bool autoPlay = true}) =>
+  SessionController make({
+    int cards = 2,
+    bool autoPlay = true,
+    bool earlyGrades = false,
+  }) =>
       SessionController(
         queue: SessionQueue(
           [for (var n = 1; n <= cards; n++) card(n)],
@@ -125,6 +129,7 @@ void main() {
         recorder: recorder,
         resolvePath: (relative) => relative,
         autoPlay: autoPlay,
+        allowEarlyGrades: earlyGrades,
         periodicTimer: (_, onTick) => timer = FakeTimer(onTick),
         clock: () => now,
       );
@@ -282,6 +287,51 @@ void main() {
 
     expect(recorder.reviews, hasLength(1));
     expect(c.currentCard!.id, 2);
+  });
+
+  group('grade at any time', () {
+    test('a grade during the prompt counts and moves on', () async {
+      final c = make(earlyGrades: true);
+      await c.start();
+      expect(c.canGrade, isTrue);
+
+      await c.handle(correct);
+
+      expect(recorder.reviews.single, startsWith('card 1: good'));
+      expect(c.currentCard!.id, 2);
+      expect(audio.calls.last, 'play p2');
+    });
+
+    test('a grade during your turn cancels the countdown', () async {
+      final c = make(earlyGrades: true);
+      await c.start();
+      audio.finish();
+
+      await c.handle(wrong);
+
+      expect(timer!.isActive, isFalse);
+      expect(c.currentCard!.id, 2);
+    });
+
+    test('a quick double press still grades only one card', () async {
+      final c = make(earlyGrades: true);
+      await c.start();
+
+      await Future.wait([c.handle(correct), c.handle(correct)]);
+
+      expect(recorder.reviews, hasLength(1));
+      expect(c.currentCard!.id, 2);
+    });
+
+    test('can be switched on mid-session', () async {
+      final c = make();
+      await c.start();
+      expect(c.canGrade, isFalse);
+
+      c.allowEarlyGrades = true;
+
+      expect(c.canGrade, isTrue);
+    });
   });
 
   test('a wrong card comes back after the others', () async {

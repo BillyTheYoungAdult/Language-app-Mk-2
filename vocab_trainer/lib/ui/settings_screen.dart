@@ -35,6 +35,16 @@ class SettingsScreen extends StatelessWidget {
               value: settings.autoPlay,
               onChanged: settings.setAutoPlay,
             ),
+            SwitchListTile(
+              title: const Text('Grade at any time'),
+              subtitle: const Text(
+                  'Let Correct and Wrong count at any point in a card, from '
+                  'the screen or your headphones. Off: grades only count once '
+                  'the answer has played, so stray presses can\'t grade a '
+                  'card.'),
+              value: settings.gradeAnytime,
+              onChanged: settings.setGradeAnytime,
+            ),
             _SliderTile(
               title: 'Countdown',
               valueLabel: '${settings.countdownSeconds} s',

@@ -48,7 +48,7 @@ Run these from `vocab_trainer/` (the Flutter project sits one level below the re
 
 - While the answer audio is playing, play/pause pauses/resumes it.
 - A double-press of play/pause replays the whole card.
-- Grades only count once the answer has played, so stray presses do nothing.
+- Grades only count once the answer has played, so stray presses do nothing. Exception: the "Grade at any time" setting (off by default) lets grades from any input count at any point in a card. Tapping the greyed-out grade buttons offers to turn it on (and says it can be turned off in Settings).
 - Auto-play (ON by default): "your turn" is a countdown (default 4 s, adjustable), then the answer plays. Pressing play skips the wait.
 - Android sends headset buttons to the active media session, so a session must hold an `audio_service` media session (playing or paused) to receive them.
 
