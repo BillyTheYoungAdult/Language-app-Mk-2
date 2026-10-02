@@ -29,11 +29,50 @@ An Android app is a single file, an **APK**. You can install it on any Android p
    - Android will say this app isn't allowed to install unknown apps and offer **Settings**. Turn on **Allow from this source** for that app (Files, Chrome, Gmail...), go back, and tap **Install**.
    - **Google Play Protect** may warn that the app is from an unknown developer. That's because it didn't come from the Play Store. Tap **More details → Install anyway**.
    - Afterwards you can switch "Allow from this source" back off.
-4. **Updates:** install a newer APK the same way. It replaces the old app and keeps its data, as long as both were built on this laptop. (Both are signed with the same key; see below.)
+4. **Updates:** install a newer APK the same way. It replaces the old app and keeps its data, as long as both are signed with the same key (see Signing).
 
-**Signing.** Android only accepts an update if it's signed with the same key as the installed app. For now, release builds use this laptop's debug key (`~/.android/debug.keystore`). That's fine for testing with friends, but if the laptop dies, so does the key. Before any wider release we'd create a proper release key and keep it backed up.
+### Signing: what the key is
 
-**Before giving it to other people**, switch off the two debug values (see `CLAUDE.md`): the 10 s / 30 s learning steps and the workload threshold of 5.
+**The idea.** Every Android app is *signed*: stamped with a digital seal that only the holder of a secret key can make, like a wax seal from a signet ring. Anyone can check the seal; only the ring's owner can make it. Android uses it for one rule:
+
+> An app can only be updated by an APK carrying the **same seal** as the installed one.
+
+That stops someone else publishing a fake "update" of your app that steals its data. It also means the key *is* the app's identity. If you lose it, you can never update the copies already on people's phones; they'd have to uninstall (losing their data) and install a new app.
+
+**The pieces:**
+
+- **Keystore** (`vocab_trainer-upload.jks`): the locked box holding the key. It lives *outside* the project, in `C:\Users\alllo\keys\`, so it can never end up on GitHub.
+- **Alias** (`upload`): the key's name inside the box (a box can hold several).
+- **Password:** opens the box. Today's keystore format uses one password for both the box and the key.
+- **`android/key.properties`:** a private settings file telling the build where the box is and its password. Git ignores it.
+- **`build.gradle.kts`:** reads `key.properties` and signs release builds with the key. Without the file, a release build stops with a clear message rather than signing with the wrong key.
+
+**Development builds** (F5 / `flutter run`) are signed with this laptop's automatic debug key instead. Android sees them as a different seal, so they're also given a different app ID (`com.will.vocab_trainer.debug`) and name, **"Vocab Trainer (dev)"**. They install *next to* the real app instead of clashing with it, and never touch its data.
+
+**If you ever put it on the Play Store,** this key becomes the *upload key*. Google keeps the real app-signing key, and can replace a lost upload key. Until then, for APKs you hand out yourself, this key is the only one, so back it up.
+
+### Making the key (once)
+
+1. **Create the key.** In a terminal, run:
+
+   ```
+   & "C:\Program Files\Android\Android Studio\jbr\bin\keytool.exe" -genkeypair -v -keystore "C:\Users\alllo\keys\vocab_trainer-upload.jks" -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+   ```
+
+   - **Password:** choose a strong one and type it twice. Nothing appears on screen as you type; that's normal.
+   - **The questions** ("first and last name", "organisational unit", ...) go into the key's certificate, which anyone can read from the APK. Your name is enough; press Enter to skip the rest, then type `yes`.
+   - `-validity 10000` means it lasts about 27 years.
+2. **Fill in the passwords.** Open `vocab_trainer/android/key.properties` and replace both `CHANGE-ME` with that password.
+3. **Back up two things, separately:**
+   - **The `.jks` file:** copy it somewhere safe off the laptop, e.g. a USB stick, or cloud storage you trust.
+   - **The password:** keep it in a password manager.
+
+   Neither is any use without the other, so a thief needs both. Never commit or email them together.
+4. **Build:** `flutter build apk --release`. The APK is now signed with your key.
+
+**One-off:** the copy on your phone was signed with the debug key, so the first release-key APK won't install over it ("App not installed"). Uninstall it once; after that, updates install normally.
+
+**Before giving it to other people**, check the two debug values are off (see `CLAUDE.md`): the 10 s / 30 s learning steps and the workload threshold of 5. Tests fail if either is left on.
 
 ### Developer mode on someone else's phone
 
@@ -262,7 +301,7 @@ Once a card's answer has played, you grade it, and the session moves to the next
   - A card graded **wrong** comes back after its learning step.
   - A **new** card graded correct also comes back once (its second learning step) before it "graduates" to being due days later.
   - If nothing else is left, returning cards play early instead of leaving you in silence. Anything due more than 20 minutes ahead waits for a later session.
-- **Debug spacings.** While testing, the learning steps are **10 s and 30 s** instead of 1 min and 10 min. The switch is `debugShortSteps` in `lib/scheduling/card_scheduler.dart`, and it must be turned off before real use.
+- **Debug spacings.** For testing, `debugShortSteps` in `lib/scheduling/card_scheduler.dart` shrinks the learning steps to **10 s and 30 s** so you don't wait minutes. It's off now (the real 1 min and 10 min), and a test fails if it's ever left on.
 - **Due labels.** Each card in a deck shows when it's next due: "new", "due now", "in 30 s", "in 3 days".
 - **Settings** (⋮ menu): auto-play the answer, countdown length, new cards per day.
 
@@ -318,7 +357,7 @@ Your phone's database was created by step 2's code (version 1). Step 5 needs new
   - **Yes, I'm fine with that:** carry on. After a session, "Learn more" won't ask again.
   - **On second thought, I'll learn some more later:** cancel, or go back to the deck.
   - **Please don't show me this again:** switch the warning off. Settings can turn it back on.
-- **Debug threshold.** While testing, the threshold defaults to **5** (the switch is `debugLowWarningThreshold` in `lib/data/settings.dart`). The agreed default is 50.
+- **Debug threshold.** For testing, `debugLowWarningThreshold` in `lib/data/settings.dart` drops the default threshold to **5**. It's off now (the real default is 50), and a test fails if it's ever left on.
 
 ### The files
 

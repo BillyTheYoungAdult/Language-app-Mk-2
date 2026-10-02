@@ -9,11 +9,11 @@ import 'package:flutter/foundation.dart';
 import '../controls/button_mapping.dart';
 import 'card_store.dart';
 
-/// DEBUG: a low default warning threshold, so the workload warning is easy
-/// to trigger while testing. The agreed default is 50. Set this to false
-/// before using the app for real. (A threshold you've set yourself in
-/// Settings is saved and wins over the default either way.)
-const debugLowWarningThreshold = true;
+/// DEBUG: when true, the default warning threshold drops to 5 so the
+/// workload warning is easy to trigger while testing. Off for real use: the
+/// agreed default is 50. (A threshold you've set yourself in Settings is
+/// saved and wins over the default either way.)
+const debugLowWarningThreshold = false;
 
 class Settings extends ChangeNotifier {
   Settings._(this._store);

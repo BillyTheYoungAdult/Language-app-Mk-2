@@ -8,10 +8,11 @@ import 'package:fsrs/fsrs.dart' as fsrs;
 
 import '../data/models.dart';
 
-/// DEBUG: shortened learning steps so cards come back within seconds while
-/// testing. CLAUDE.md's agreed values are 1 min and 10 min for learning and
-/// 10 min for relearning. Set this to false before using the app for real.
-const debugShortSteps = true;
+/// DEBUG: when true, learning steps shrink to 10 s / 30 s (relearning 30 s)
+/// so cards come back within seconds while testing. Off for real use:
+/// CLAUDE.md's agreed values are 1 min and 10 min for learning and 10 min
+/// for relearning.
+const debugShortSteps = false;
 
 const _learningSteps = debugShortSteps
     ? [Duration(seconds: 10), Duration(seconds: 30)]

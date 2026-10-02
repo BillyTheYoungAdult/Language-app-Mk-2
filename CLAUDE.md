@@ -2,7 +2,7 @@
 
 Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
 
-**Status:** steps 0–5 and 5b done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS, queues and workload in `lib/scheduling/`; screens in `lib/ui/`). Roadmap steps 0–6 done (button mapping in `lib/controls/`). Two DEBUG values are still on (see Scheduling); switch them off before real use or sharing. Next: pick from "Later". Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
+**Status:** steps 0–5 and 5b done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS, queues and workload in `lib/scheduling/`; screens in `lib/ui/`). Roadmap steps 0–6 done (button mapping in `lib/controls/`). Debug values are off. Next: pick from "Later". Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
 
 ## What we're building
 
@@ -29,6 +29,7 @@ Run these from `vocab_trainer/` (the Flutter project sits one level below the re
 - `flutter analyze`: static checks, keep clean
 - `flutter test`: unit tests, run on the laptop
 - `flutter pub add <package>`: add a dependency (check pub.dev for the current version)
+- `flutter build apk --release`: an installable APK, signed with the upload key via `android/key.properties` (git-ignored; see NOTES.md, "Signing"). Debug builds install separately as `com.will.vocab_trainer.debug`, "Vocab Trainer (dev)".
 
 ## Terminology
 
@@ -93,7 +94,7 @@ abstract class CommandSource {
 
 - FSRS via the `fsrs` package: correct → `Rating.good`, wrong → `Rating.again`. The AI grader may later use all four ratings.
 - Desired retention 0.9 and the default learning steps (1 min, 10 min), so failed cards come back within the same session.
-- **DEBUG, temporary:** steps are shortened to 10 s / 30 s (`debugShortSteps` in `lib/scheduling/card_scheduler.dart`) for testing. Set it to false before real use; a test asserts it's on, so that test changes too.
+- For testing, `debugShortSteps` in `lib/scheduling/card_scheduler.dart` shrinks the steps to 10 s / 30 s. It's off; a test checks it stays off.
 - Daily queue: due cards first, then a capped number of new cards (a setting; start at 10), per deck. "Review all decks" plays due cards from every deck in due order, then each deck's new cards up to its own allowance.
 - In a session, a card due again within 20 min (a wrong answer, or a new card's learning step) comes back; when nothing else is left it plays early rather than waiting.
 - **Step 5b (agreed 2026-10-02): Learn vs Review, sessions of N cards, a workload warning. Replaces the new-cards-per-day cap.**
@@ -102,7 +103,7 @@ abstract class CommandSource {
   - Workload check (Learn only): reviews due by the end of today (incl. overdue), tomorrow, +2 and +3 days, across all decks. If any reaches the threshold (setting, default 50; "at or above", not "above"), warn when tapping Learn and at the end of a Learn session.
   - The message: "Just to let you know before you start learning even MORE words, you're already set to review X by the end of the day / tomorrow / ...". Options: "Yes, I'm fine with that" (closes it; if it appeared on tapping Learn, the session starts; after a session, "Learn more" then won't ask again), "On second thought, I'll learn some more later" (cancel), "Please don't show me this again" (turns the warning off; re-enable in Settings).
   - Settings: warning on/off, warning threshold, cards per session.
-  - **DEBUG, temporary:** the threshold defaults to 5 for testing (`debugLowWarningThreshold` in `lib/data/settings.dart`); back to 50 afterwards.
+  - For testing, `debugLowWarningThreshold` in `lib/data/settings.dart` drops the default threshold to 5. It's off; a test checks it stays off.
 
 ## Controls: default mapping plus user remapping
 

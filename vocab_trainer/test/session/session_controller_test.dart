@@ -15,9 +15,9 @@ import 'package:vocab_trainer/session/session_queue.dart';
 
 final now = DateTime.utc(2026, 10, 1, 12);
 
-/// Remembers every review instead of writing to a database. Like FSRS with
-/// the debug steps, a wrong card is due again in 10 s (so it comes back this
-/// session) and a correct one in a day (so it doesn't).
+/// Remembers every review instead of writing to a database. Like FSRS, a
+/// wrong card is due again soon (10 s here, so it comes back this session)
+/// and a correct one in a day (so it doesn't).
 class FakeRecorder implements ReviewRecorder {
   final reviews = <String>[];
 

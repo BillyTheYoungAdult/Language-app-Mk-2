@@ -106,7 +106,7 @@ void main() {
       () async {
     final cards = await deckWith(4);
     final yesterday = now.subtract(const Duration(days: 1));
-    await grade(cards[2], Rating.again, yesterday); // Due yesterday + 10 s.
+    await grade(cards[2], Rating.again, yesterday); // Due yesterday + 1 min.
     await grade(cards[0], Rating.again, yesterday.add(const Duration(hours: 1)));
     await grade(cards[1], Rating.again, yesterday.add(const Duration(hours: 2)));
 
@@ -207,8 +207,8 @@ void main() {
     expect((await Settings.load(store)).showButtonsIntro, isFalse);
   });
 
-  test('debug threshold is on (switch off before real use)', () {
-    expect(debugLowWarningThreshold, isTrue);
-    expect(Settings.defaultThreshold, 5);
+  test('debug threshold is off (the real default of 50)', () {
+    expect(debugLowWarningThreshold, isFalse);
+    expect(Settings.defaultThreshold, 50);
   });
 }
