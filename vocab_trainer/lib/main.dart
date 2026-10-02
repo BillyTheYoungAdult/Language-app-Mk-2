@@ -13,11 +13,12 @@ import 'data/settings.dart';
 import 'probe/probe_log.dart';
 import 'probe/probe_screen.dart';
 import 'scheduling/card_scheduler.dart';
-import 'scheduling/daily_queue.dart';
+import 'scheduling/study_queues.dart';
 import 'session/review_recorder.dart';
 import 'ui/decks_screen.dart';
 import 'ui/session_screen.dart';
 import 'ui/settings_screen.dart';
+import 'ui/workload_warning.dart';
 
 // `async` + `await` work as in Python's asyncio. main() waits for the audio
 // service, the database and the settings before drawing anything.
@@ -49,7 +50,8 @@ Future<void> main() async {
       root: await getApplicationDocumentsDirectory(),
     ),
     settings: settings,
-    queues: DailyQueueBuilder(store: store, settings: settings),
+    queues: StudyQueues(store: store, settings: settings),
+    guard: WorkloadGuard(store: store, settings: settings),
     reviews: ReviewService(store, CardScheduler()),
     log: ProbeLog(),
   ));
@@ -63,6 +65,7 @@ class VocabTrainerApp extends StatelessWidget {
     required this.library,
     required this.settings,
     required this.queues,
+    required this.guard,
     required this.reviews,
     required this.log,
   });
@@ -70,7 +73,8 @@ class VocabTrainerApp extends StatelessWidget {
   final AppAudioHandler handler;
   final DeckLibrary library;
   final Settings settings;
-  final DailyQueueBuilder queues;
+  final StudyQueues queues;
+  final WorkloadGuard guard;
   final ReviewService reviews;
 
   /// The probe's log. Kept here so it survives leaving the probe screen.
@@ -84,15 +88,18 @@ class VocabTrainerApp extends StatelessWidget {
       home: DecksScreen(
         library: library,
         queues: queues,
+        guard: guard,
         buildProbe: (_) => ProbeScreen(log: log, handler: handler),
         buildSettings: (_) => SettingsScreen(settings: settings),
-        buildSession: (title, cards) => SessionScreen(
-          title: title,
+        buildSession: (plan, cards) => SessionScreen(
+          plan: plan,
           cards: cards,
           library: library,
           handler: handler,
           settings: settings,
           recorder: reviews,
+          queues: queues,
+          guard: guard,
         ),
       ),
     );

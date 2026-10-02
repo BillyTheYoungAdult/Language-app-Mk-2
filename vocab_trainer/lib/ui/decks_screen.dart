@@ -1,26 +1,31 @@
-// The home screen: "Review all decks", the list of decks with today's
-// counts, an Import button, and a menu with Settings and the controls probe.
+// The home screen: "Review" (all decks) at the top, the list of decks each
+// with a "Learn" button, an Import button, and a menu with Settings and the
+// controls probe.
 
 import 'package:flutter/material.dart';
 
 import '../data/deck_library.dart';
 import '../data/models.dart';
-import '../scheduling/daily_queue.dart';
+import '../scheduling/study_queues.dart';
 import 'deck_screen.dart';
 import 'import_screen.dart';
+import 'start_session.dart';
+import 'workload_warning.dart';
 
 class DecksScreen extends StatefulWidget {
   const DecksScreen({
     super.key,
     required this.library,
     required this.queues,
+    required this.guard,
     required this.buildProbe,
     required this.buildSettings,
     required this.buildSession,
   });
 
   final DeckLibrary library;
-  final DailyQueueBuilder queues;
+  final StudyQueues queues;
+  final WorkloadGuard guard;
 
   /// Build the other screens. Passed in from main.dart, so these screens
   /// don't need to know about the audio handler or the settings object.
@@ -32,12 +37,12 @@ class DecksScreen extends StatefulWidget {
   State<DecksScreen> createState() => _DecksScreenState();
 }
 
-/// Everything the screen shows: the decks, today's counts for each deck
-/// ({deck id: counts}), and the counts across all decks.
+/// Everything the screen shows: the decks, each deck's counts
+/// ({deck id: (due, to learn)}), and the number due across all decks.
 typedef _HomeData = (
   List<Deck> decks,
-  Map<int, QueueSummary> perDeck,
-  QueueSummary allDecks,
+  Map<int, (int due, int toLearn)> perDeck,
+  int dueAll,
 );
 
 class _DecksScreenState extends State<DecksScreen> {
@@ -47,14 +52,18 @@ class _DecksScreenState extends State<DecksScreen> {
   late Future<_HomeData> _data = _load();
 
   Future<_HomeData> _load() async {
+    final queues = widget.queues;
     final decks = await widget.library.store.decks();
     return (
       decks,
       {
         for (final deck in decks)
-          deck.id: await widget.queues.summary(deckId: deck.id),
+          deck.id: (
+            await queues.dueCount(deckId: deck.id),
+            await queues.newCount(deck.id),
+          ),
       },
-      await widget.queues.summary(),
+      await queues.dueCount(),
     );
   }
 
@@ -73,10 +82,15 @@ class _DecksScreenState extends State<DecksScreen> {
     if (mounted) _reload();
   }
 
-  Future<void> _reviewAll() async {
-    final queue = await widget.queues.build();
-    if (!mounted || queue.isEmpty) return;
-    await _open((_) => widget.buildSession('All decks', queue));
+  Future<void> _start(SessionPlan plan) async {
+    await startSession(
+      context,
+      plan: plan,
+      queues: widget.queues,
+      guard: widget.guard,
+      buildSession: widget.buildSession,
+    );
+    if (mounted) _reload();
   }
 
   @override
@@ -109,7 +123,7 @@ class _DecksScreenState extends State<DecksScreen> {
           if (data == null) {
             return const Center(child: CircularProgressIndicator());
           }
-          final (decks, perDeck, allDecks) = data;
+          final (decks, perDeck, dueAll) = data;
           if (decks.isEmpty) {
             return const Center(child: Text('No decks yet. Tap Import.'));
           }
@@ -118,24 +132,29 @@ class _DecksScreenState extends State<DecksScreen> {
               Padding(
                 padding: const EdgeInsets.all(12),
                 child: FilledButton.icon(
-                  icon: const Icon(Icons.play_circle_outline),
-                  label: Text(allDecks.total == 0
+                  icon: const Icon(Icons.replay_circle_filled_outlined),
+                  label: Text(dueAll == 0
                       ? 'Nothing to review right now'
-                      : 'Review all decks · Due ${allDecks.due} · '
-                          'New ${allDecks.newCards}'),
-                  onPressed: allDecks.total == 0 ? null : _reviewAll,
+                      : 'Review · $dueAll due'),
+                  onPressed: dueAll == 0
+                      ? null
+                      : () => _start(
+                          const SessionPlan.review(title: 'All decks')),
                 ),
               ),
               for (final deck in decks)
-                ListTile(
-                  title: Text(deck.name),
-                  subtitle: Text(_deckSubtitle(deck, perDeck[deck.id]!)),
-                  onTap: () => _open((_) => DeckScreen(
+                _DeckTile(
+                  deck: deck,
+                  counts: perDeck[deck.id]!,
+                  onOpen: () => _open((_) => DeckScreen(
                         library: widget.library,
                         queues: widget.queues,
+                        guard: widget.guard,
                         deck: deck,
                         buildSession: widget.buildSession,
                       )),
+                  onLearn: () => _start(
+                      SessionPlan.learn(deckId: deck.id, title: deck.name)),
                 ),
             ],
           );
@@ -148,10 +167,34 @@ class _DecksScreenState extends State<DecksScreen> {
       ),
     );
   }
+}
 
-  static String _deckSubtitle(Deck deck, QueueSummary today) {
+/// One deck: name, language, counts, and its Learn button.
+class _DeckTile extends StatelessWidget {
+  const _DeckTile({
+    required this.deck,
+    required this.counts,
+    required this.onOpen,
+    required this.onLearn,
+  });
+
+  final Deck deck;
+  final (int due, int toLearn) counts;
+  final VoidCallback onOpen;
+  final VoidCallback onLearn;
+
+  @override
+  Widget build(BuildContext context) {
+    final (due, toLearn) = counts;
     final cards = '${deck.cardCount} card${deck.cardCount == 1 ? '' : 's'}';
-    return '${deck.languageCode} · $cards · '
-        'Due ${today.due} · New ${today.newCards}';
+    return ListTile(
+      title: Text(deck.name),
+      subtitle: Text('${deck.languageCode} · $cards · $due due'),
+      onTap: onOpen,
+      trailing: FilledButton.tonal(
+        onPressed: toLearn == 0 ? null : onLearn,
+        child: Text('Learn · $toLearn'),
+      ),
+    );
   }
 }

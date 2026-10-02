@@ -13,33 +13,39 @@ import '../audio/app_audio_handler.dart';
 import '../data/deck_library.dart';
 import '../data/models.dart';
 import '../data/settings.dart';
+import '../scheduling/study_queues.dart';
 import '../session/command_sources.dart';
 import '../session/commands.dart';
 import '../session/review_recorder.dart';
 import '../session/session_audio.dart';
 import '../session/session_controller.dart';
 import '../session/session_queue.dart';
+import 'workload_warning.dart';
 
 class SessionScreen extends StatefulWidget {
   const SessionScreen({
     super.key,
-    required this.title,
+    required this.plan,
     required this.cards,
     required this.library,
     required this.handler,
     required this.settings,
     required this.recorder,
+    required this.queues,
+    required this.guard,
   });
 
-  /// The deck's name, or "All decks".
-  final String title;
+  /// Learn or Review, which deck, and the title.
+  final SessionPlan plan;
 
-  /// Today's queue, built before the session starts.
+  /// This session's batch, fetched before it starts.
   final List<VocabCard> cards;
   final DeckLibrary library;
   final AppAudioHandler handler;
   final Settings settings;
   final ReviewRecorder recorder;
+  final StudyQueues queues;
+  final WorkloadGuard guard;
 
   @override
   State<SessionScreen> createState() => _SessionScreenState();
@@ -54,6 +60,18 @@ class _SessionScreenState extends State<SessionScreen> {
   /// The phone's media volume (0 to 1), for the slider. Null until read.
   double? _volume;
 
+  /// Once finished: how many cards the plan still has (for "N more"), or
+  /// null while that's being counted.
+  int? _remaining;
+  bool _finishHandled = false;
+
+  /// True once you've answered the workload warning at the end of this
+  /// session, so "Learn N more" doesn't ask again.
+  bool _warningAnswered = false;
+
+  /// True once the session has let go of the audio player and media session.
+  bool _shutDown = false;
+
   @override
   void initState() {
     super.initState();
@@ -62,13 +80,15 @@ class _SessionScreenState extends State<SessionScreen> {
     // Claim the media session so headphone buttons come to us and the
     // session survives the screen locking. Volume keys are captured, because
     // volume up/down are the grade buttons; the slider below sets loudness.
-    handler.activate(title: widget.title, captureVolumeKeys: true);
+    handler.activate(title: widget.plan.title, captureVolumeKeys: true);
     VolumeController.instance.showSystemUI = false;
     VolumeController.instance.getVolume().then((volume) {
       if (mounted) setState(() => _volume = volume);
     });
 
     final settings = widget.settings;
+    // `late final` fields like _controller are set once, here, before first
+    // use; the `..` cascade below calls several methods on the same object.
     _controller = SessionController(
       queue: SessionQueue(widget.cards),
       audio: HandlerSessionAudio(handler),
@@ -77,7 +97,9 @@ class _SessionScreenState extends State<SessionScreen> {
       countdownSeconds: settings.countdownSeconds,
       autoPlay: settings.autoPlay,
     );
-    _controller.addListener(_updateLockScreen);
+    _controller
+      ..addListener(_updateLockScreen)
+      ..addListener(_onChange);
 
     // All command sources merged into one stream, all feeding the one
     // handler. Adding voice commands later means adding one more source here.
@@ -91,15 +113,75 @@ class _SessionScreenState extends State<SessionScreen> {
 
   @override
   void dispose() {
-    _commands.cancel();
-    _controller.removeListener(_updateLockScreen);
-    _controller.close();
-    _controller.dispose();
-    _screenSource.close();
-    // Releasing the session also gives the volume keys back to Android.
-    widget.handler.deactivate();
-    VolumeController.instance.showSystemUI = true;
+    _shutDownSession();
+    _controller
+      ..removeListener(_updateLockScreen)
+      ..removeListener(_onChange)
+      ..dispose();
     super.dispose();
+  }
+
+  /// Lets go of the audio player, the media session and the volume keys.
+  /// Safe to call twice: it only acts the first time.
+  Future<void> _shutDownSession() async {
+    if (_shutDown) return;
+    _shutDown = true;
+    await _commands.cancel();
+    await _controller.close();
+    await _screenSource.close();
+    // Releasing the session also gives the volume keys back to Android.
+    await widget.handler.deactivate();
+    VolumeController.instance.showSystemUI = true;
+  }
+
+  /// Runs once when the session finishes: count what's left, and after a
+  /// Learn session check the workload.
+  void _onChange() {
+    if (_controller.phase != SessionPhase.finished || _finishHandled) return;
+    _finishHandled = true;
+    _handleFinish();
+  }
+
+  Future<void> _handleFinish() async {
+    final remaining = await widget.queues.remainingFor(widget.plan);
+    if (!mounted) return;
+    setState(() => _remaining = remaining);
+    if (widget.plan.kind != SessionKind.learn || remaining == 0) return;
+    final goAhead = await widget.guard.confirm(context);
+    if (!mounted) return;
+    if (goAhead) {
+      _warningAnswered = true;
+    } else {
+      Navigator.of(context).pop(); // "I'll learn some more later".
+    }
+  }
+
+  /// "Learn N more" / "Review N more": swap this screen for a fresh session.
+  Future<void> _more() async {
+    final plan = widget.plan;
+    if (plan.kind == SessionKind.learn &&
+        !_warningAnswered &&
+        !await widget.guard.confirm(context)) {
+      return;
+    }
+    final cards = await widget.queues.batchFor(plan);
+    if (cards.isEmpty || !mounted) return;
+    // Hand back the shared player first: this screen's clean-up would
+    // otherwise run after the new session has started, and stop its audio.
+    await _shutDownSession();
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
+      builder: (_) => SessionScreen(
+        plan: plan,
+        cards: cards,
+        library: widget.library,
+        handler: widget.handler,
+        settings: widget.settings,
+        recorder: widget.recorder,
+        queues: widget.queues,
+        guard: widget.guard,
+      ),
+    ));
   }
 
   void _setVolume(double volume) {
@@ -116,7 +198,7 @@ class _SessionScreenState extends State<SessionScreen> {
     if (number == _shownCardNumber) return;
     _shownCardNumber = number;
     widget.handler.setNowPlaying(
-      title: widget.title,
+      title: widget.plan.title,
       subtitle: finished ? 'Session finished' : _progress(c),
     );
   }
@@ -126,8 +208,9 @@ class _SessionScreenState extends State<SessionScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final verb = widget.plan.kind == SessionKind.learn ? 'Learn' : 'Review';
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      appBar: AppBar(title: Text('$verb · ${widget.plan.title}')),
       body: ListenableBuilder(
         listenable: _controller,
         builder: (context, _) => _controller.phase == SessionPhase.finished
@@ -229,6 +312,13 @@ class _SessionScreenState extends State<SessionScreen> {
 
   Widget _buildFinished(BuildContext context) {
     final c = _controller;
+    final remaining = _remaining;
+    final verb = widget.plan.kind == SessionKind.learn ? 'Learn' : 'Review';
+    final next = remaining == null
+        ? 0
+        : remaining < widget.settings.cardsPerSession
+            ? remaining
+            : widget.settings.cardsPerSession;
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -238,9 +328,16 @@ class _SessionScreenState extends State<SessionScreen> {
           const SizedBox(height: 8),
           Text('${c.correctCount} correct, ${c.wrongCount} wrong'),
           const SizedBox(height: 16),
-          FilledButton(
+          if (next > 0) ...[
+            FilledButton(
+              onPressed: _more,
+              child: Text('$verb $next more'),
+            ),
+            const SizedBox(height: 8),
+          ],
+          OutlinedButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Back to deck'),
+            child: const Text('Done'),
           ),
         ],
       ),

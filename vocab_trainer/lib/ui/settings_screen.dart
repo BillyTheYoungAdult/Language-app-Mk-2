@@ -18,6 +18,15 @@ class SettingsScreen extends StatelessWidget {
         listenable: settings,
         builder: (context, _) => ListView(
           children: [
+            const _Heading('Sessions'),
+            _SliderTile(
+              title: 'Cards per session',
+              valueLabel: '${settings.cardsPerSession}',
+              value: settings.cardsPerSession,
+              min: 1,
+              max: 50,
+              onChanged: settings.setCardsPerSession,
+            ),
             SwitchListTile(
               title: const Text('Auto-play the answer'),
               subtitle: const Text(
@@ -35,19 +44,45 @@ class SettingsScreen extends StatelessWidget {
               enabled: settings.autoPlay,
               onChanged: settings.setCountdownSeconds,
             ),
+            const _Heading('Workload warning'),
+            SwitchListTile(
+              title: const Text('Warn before learning more'),
+              subtitle: const Text(
+                  'When lots of reviews are coming up in the next few days.'),
+              value: settings.workloadWarning,
+              onChanged: settings.setWorkloadWarning,
+            ),
             _SliderTile(
-              title: 'New cards per day',
-              valueLabel: '${settings.newCardsPerDay} per deck',
-              value: settings.newCardsPerDay,
-              min: 0,
-              max: 50,
-              onChanged: settings.setNewCardsPerDay,
+              title: 'Warn at',
+              valueLabel: '${settings.warningThreshold} reviews a day',
+              value: settings.warningThreshold,
+              min: 5,
+              max: 200,
+              step: 5,
+              enabled: settings.workloadWarning,
+              onChanged: settings.setWarningThreshold,
             ),
           ],
         ),
       ),
     );
   }
+}
+
+class _Heading extends StatelessWidget {
+  const _Heading(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+        child: Text(text,
+            style: Theme.of(context)
+                .textTheme
+                .titleSmall
+                ?.copyWith(color: Theme.of(context).colorScheme.primary)),
+      );
 }
 
 /// A setting with a whole-number slider underneath its title.
@@ -59,6 +94,7 @@ class _SliderTile extends StatelessWidget {
     required this.min,
     required this.max,
     required this.onChanged,
+    this.step = 1,
     this.enabled = true,
   });
 
@@ -67,6 +103,7 @@ class _SliderTile extends StatelessWidget {
   final int value;
   final int min;
   final int max;
+  final int step;
   final bool enabled;
   final ValueChanged<int> onChanged;
 
@@ -77,11 +114,13 @@ class _SliderTile extends StatelessWidget {
       title: Text(title),
       trailing: Text(valueLabel),
       subtitle: Slider(
-        value: value.toDouble(),
+        // clamp keeps a saved value outside the slider's range from crashing
+        // it.
+        value: value.clamp(min, max).toDouble(),
         min: min.toDouble(),
         max: max.toDouble(),
-        // One stop per whole number.
-        divisions: max - min,
+        // One stop per step.
+        divisions: (max - min) ~/ step,
         label: valueLabel,
         onChanged: enabled ? (v) => onChanged(v.round()) : null,
       ),

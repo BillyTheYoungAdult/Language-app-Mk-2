@@ -1,5 +1,5 @@
-// One deck: a Review button with today's counts, and the deck's cards with
-// play buttons, last result and when each is due. Also where a deck is
+// One deck: Review and Learn buttons with their counts, and the deck's cards
+// with play buttons, last result and when each is due. Also where a deck is
 // deleted.
 
 import 'dart:async';
@@ -11,25 +11,24 @@ import 'package:path/path.dart' as p;
 
 import '../data/deck_library.dart';
 import '../data/models.dart';
-import '../scheduling/daily_queue.dart';
+import '../scheduling/study_queues.dart';
 import 'due_label.dart';
-
-/// Builds the session screen for a queue of cards. [title] is the deck's
-/// name or "All decks". Passed down from main.dart, so the deck screens
-/// don't need to know about the audio handler or settings.
-typedef SessionBuilder = Widget Function(String title, List<VocabCard> cards);
+import 'start_session.dart';
+import 'workload_warning.dart';
 
 class DeckScreen extends StatefulWidget {
   const DeckScreen({
     super.key,
     required this.library,
     required this.queues,
+    required this.guard,
     required this.deck,
     required this.buildSession,
   });
 
   final DeckLibrary library;
-  final DailyQueueBuilder queues;
+  final StudyQueues queues;
+  final WorkloadGuard guard;
   final Deck deck;
   final SessionBuilder buildSession;
 
@@ -37,15 +36,16 @@ class DeckScreen extends StatefulWidget {
   State<DeckScreen> createState() => _DeckScreenState();
 }
 
-/// The deck's cards, each card's latest rating ({card id: rating}), and
-/// today's counts.
+/// The deck's cards, each card's latest rating ({card id: rating}), how
+/// many are due for review, and how many are left to learn.
 ///
-/// `(A, B, C)` is a Dart *record*: a small fixed group of values, like a
+/// `(A, B, C, D)` is a Dart *record*: a small fixed group of values, like a
 /// Python tuple, with types checked by the compiler.
 typedef _DeckData = (
   List<VocabCard> cards,
   Map<int, int> lastRatings,
-  QueueSummary today,
+  int due,
+  int toLearn,
 );
 
 class _DeckScreenState extends State<DeckScreen> {
@@ -57,7 +57,8 @@ class _DeckScreenState extends State<DeckScreen> {
     return (
       await store.cardsInDeck(id),
       await store.lastRatings(id),
-      await widget.queues.summary(deckId: id),
+      await widget.queues.dueCount(deckId: id),
+      await widget.queues.newCount(id),
     );
   }
 
@@ -82,13 +83,16 @@ class _DeckScreenState extends State<DeckScreen> {
     }
   }
 
-  Future<void> _startSession() async {
+  Future<void> _start(SessionPlan plan) async {
     await _player.stop(); // Don't let a preview overlap the session.
-    final queue = await widget.queues.build(deckId: widget.deck.id);
-    if (!mounted || queue.isEmpty) return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => widget.buildSession(widget.deck.name, queue),
-    ));
+    if (!mounted) return;
+    await startSession(
+      context,
+      plan: plan,
+      queues: widget.queues,
+      guard: widget.guard,
+      buildSession: widget.buildSession,
+    );
     // Reload to show the session's grades. Braces, not `=>` (see NOTES.md).
     if (mounted) {
       setState(() {
@@ -141,22 +145,39 @@ class _DeckScreenState extends State<DeckScreen> {
           if (data == null) {
             return const Center(child: CircularProgressIndicator());
           }
-          // Unpack the record, like `a, b, c = triple` in Python.
-          final (cards, lastRatings, today) = data;
+          // Unpack the record, like `a, b, c, d = values` in Python.
+          final (cards, lastRatings, due, toLearn) = data;
+          final deck = widget.deck;
           final now = DateTime.now();
           return ListView.separated(
-            // One extra item at the top: the Review button.
+            // One extra item at the top: the Review and Learn buttons.
             itemCount: cards.length + 1,
             separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, i) => i == 0
                 ? Padding(
                     padding: const EdgeInsets.all(12),
-                    child: FilledButton.icon(
-                      icon: const Icon(Icons.play_circle_outline),
-                      label: Text(today.total == 0
-                          ? 'Nothing to review right now'
-                          : 'Review · Due ${today.due} · New ${today.newCards}'),
-                      onPressed: today.total == 0 ? null : _startSession,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: due == 0
+                                ? null
+                                : () => _start(SessionPlan.review(
+                                    deckId: deck.id, title: deck.name)),
+                            child: Text('Review · $due due'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: FilledButton.tonal(
+                            onPressed: toLearn == 0
+                                ? null
+                                : () => _start(SessionPlan.learn(
+                                    deckId: deck.id, title: deck.name)),
+                            child: Text('Learn · $toLearn'),
+                          ),
+                        ),
+                      ],
                     ),
                   )
                 : _CardTile(

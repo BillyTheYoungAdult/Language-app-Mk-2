@@ -276,3 +276,32 @@ Your phone's database was created by step 2's code (version 1). Step 5 needs new
 - **Null-aware list elements:** `[toDbTime(now), ?deckId]` adds `deckId` only if it isn't null.
 - **Destructuring loops:** `for (final MapEntry(key: cardId, value: schedule) in schedules.entries)` unpacks each entry, like `for card_id, schedule in schedules.items()`.
 - **A test bug worth remembering:** a helper reused a card object loaded *before* an earlier grade, so its schedule was stale. Data read from a database is a snapshot; read it again after changing it.
+
+## Step 5b: Learn vs Review, sessions of 10, the workload warning
+
+### What changed from step 5
+
+- **Learn and Review are separate.**
+  - **Review** plays cards you've already seen that are due, most overdue first. On the home screen it covers all decks; on a deck's screen, just that deck.
+  - **Learn** plays never-seen cards from one deck, in import order. Each deck has a "Learn · N" button on the home screen and on its own screen.
+- **Sessions take up to 10 cards** ("Cards per session" in Settings). Cards you get wrong, plus the learning steps, still come back within the session. At the end, "Learn/Review N more" carries on.
+- **No daily cap on learning.** "New cards per day" is gone. Instead, the **workload warning** looks at how many reviews are due by the end of today (including overdue), tomorrow, and the two days after, across all decks. If any day reaches the threshold (at or above it), it shows your message when you tap Learn and at the end of a Learn session, with three choices:
+  - **Yes, I'm fine with that:** carry on. After a session, "Learn more" won't ask again.
+  - **On second thought, I'll learn some more later:** cancel, or go back to the deck.
+  - **Please don't show me this again:** switch the warning off. Settings can turn it back on.
+- **Debug threshold.** While testing, the threshold defaults to **5** (the switch is `debugLowWarningThreshold` in `lib/data/settings.dart`). The agreed default is 50.
+
+### The files
+
+| File | What it does |
+|---|---|
+| `lib/scheduling/study_queues.dart` | `SessionPlan` (Learn or Review, which deck) and `StudyQueues`, which fetches the next batch and the counts. Replaces `daily_queue.dart`. |
+| `lib/scheduling/workload.dart` | `WorkloadForecast`: buckets due times into days and words the warning. Pure Dart; the later bar chart will reuse it. |
+| `lib/ui/workload_warning.dart` | `WorkloadGuard`: checks the forecast and shows the three-option message. |
+| `lib/ui/start_session.dart` | Starting a session from any screen: warning (Learn only), fetch batch, open. |
+| `lib/ui/session_screen.dart` | End screen with "N more"; the warning after a Learn session. |
+| `lib/data/settings.dart`, `lib/ui/settings_screen.dart` | Cards per session, warning on/off, threshold; "new cards per day" removed. |
+
+### A subtle bug avoided
+
+"Learn 10 more" replaces the finished session screen with a fresh one. Flutter tidies up the old screen a moment *after* the new one has started, and the old screen's clean-up stops the shared audio player. Done in that order, it would have silenced the new session's first prompt. So the old screen hands back the player and media session *before* the new one opens, and its later clean-up does nothing (`_shutDownSession` only acts once).

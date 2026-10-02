@@ -127,18 +127,33 @@ class CardStore {
             where: 'id = ?', whereArgs: [cardId]);
       });
 
-  /// Cards whose review is due at [now], earliest due first. All decks when
-  /// [deckId] is null.
-  Future<List<VocabCard>> dueCards({int? deckId, required DateTime now}) async {
-    final rows = await _db.query(
-      'cards',
-      where: 'fsrs_due IS NOT NULL AND fsrs_due <= ?'
-          '${deckId == null ? '' : ' AND deck_id = ?'}',
-      // `?deckId` adds deckId to the list only if it isn't null.
-      whereArgs: [toDbTime(now), ?deckId],
-      orderBy: 'fsrs_due, id',
-    );
+  /// The SQL condition (and its arguments) for "due at [now]", optionally
+  /// limited to one deck. Shared by [dueCards] and [countDue].
+  (String, List<Object>) _dueWhere(int? deckId, DateTime now) => (
+        'fsrs_due IS NOT NULL AND fsrs_due <= ?'
+            '${deckId == null ? '' : ' AND deck_id = ?'}',
+        // `?deckId` adds deckId to the list only if it isn't null.
+        [toDbTime(now), ?deckId],
+      );
+
+  /// Cards already seen whose review is due at [now], most overdue first.
+  /// All decks when [deckId] is null.
+  Future<List<VocabCard>> dueCards({
+    int? deckId,
+    required DateTime now,
+    int? limit,
+  }) async {
+    final (where, args) = _dueWhere(deckId, now);
+    final rows = await _db.query('cards',
+        where: where, whereArgs: args, orderBy: 'fsrs_due, id', limit: limit);
     return rows.map(VocabCard.fromRow).toList();
+  }
+
+  Future<int> countDue({int? deckId, required DateTime now}) async {
+    final (where, args) = _dueWhere(deckId, now);
+    final rows = await _db.rawQuery(
+        'SELECT COUNT(*) AS n FROM cards WHERE $where', args);
+    return rows.single['n'] as int;
   }
 
   /// Up to [limit] never-graded cards from a deck, in import order.
@@ -156,19 +171,21 @@ class CardStore {
     return rows.map(VocabCard.fromRow).toList();
   }
 
-  /// How many of a deck's cards had their first ever review at or after
-  /// [since]: the new cards already introduced today, which count against
-  /// the daily new-card limit.
-  Future<int> cardsFirstReviewedSince({
-    required int deckId,
-    required DateTime since,
-  }) async {
-    final rows = await _db.rawQuery('''
-      SELECT COUNT(*) AS n FROM cards c
-      WHERE c.deck_id = ?
-        AND (SELECT MIN(r.reviewed_at) FROM reviews r WHERE r.card_id = c.id)
-            >= ?''', [deckId, toDbTime(since)]);
+  Future<int> countNew(int deckId) async {
+    final rows = await _db.rawQuery(
+        'SELECT COUNT(*) AS n FROM cards WHERE deck_id = ? AND fsrs_due IS NULL',
+        [deckId]);
     return rows.single['n'] as int;
+  }
+
+  /// The due times of every scheduled card (all decks) due before [until],
+  /// for the workload forecast.
+  Future<List<DateTime>> dueTimesBefore(DateTime until) async {
+    final rows = await _db.query('cards',
+        columns: ['fsrs_due'],
+        where: 'fsrs_due IS NOT NULL AND fsrs_due < ?',
+        whereArgs: [toDbTime(until)]);
+    return [for (final row in rows) DateTime.parse(row['fsrs_due'] as String)];
   }
 
   /// A saved setting, or null if it has never been set.

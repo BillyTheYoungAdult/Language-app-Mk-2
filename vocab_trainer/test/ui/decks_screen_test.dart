@@ -10,8 +10,9 @@ import 'package:vocab_trainer/data/card_store.dart';
 import 'package:vocab_trainer/data/database.dart';
 import 'package:vocab_trainer/data/deck_library.dart';
 import 'package:vocab_trainer/data/settings.dart';
-import 'package:vocab_trainer/scheduling/daily_queue.dart';
+import 'package:vocab_trainer/scheduling/study_queues.dart';
 import 'package:vocab_trainer/ui/decks_screen.dart';
+import 'package:vocab_trainer/ui/workload_warning.dart';
 
 void main() {
   setUpAll(sqfliteFfiInit);
@@ -40,7 +41,8 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: DecksScreen(
         library: library,
-        queues: DailyQueueBuilder(store: store, settings: settings),
+        queues: StudyQueues(store: store, settings: settings),
+        guard: WorkloadGuard(store: store, settings: settings),
         buildProbe: (_) => const Text(''),
         buildSettings: (_) => const Text(''),
         buildSession: (_, _) => const Text(''),

@@ -8,6 +8,12 @@ import 'package:flutter/foundation.dart';
 
 import 'card_store.dart';
 
+/// DEBUG: a low default warning threshold, so the workload warning is easy
+/// to trigger while testing. The agreed default is 50. Set this to false
+/// before using the app for real. (A threshold you've set yourself in
+/// Settings is saved and wins over the default either way.)
+const debugLowWarningThreshold = true;
+
 class Settings extends ChangeNotifier {
   Settings._(this._store);
 
@@ -15,22 +21,30 @@ class Settings extends ChangeNotifier {
 
   static const _autoPlayKey = 'auto_play';
   static const _countdownKey = 'countdown_seconds';
-  static const _newPerDayKey = 'new_cards_per_day';
+  static const _cardsPerSessionKey = 'cards_per_session';
+  static const _warningOnKey = 'workload_warning';
+  static const _thresholdKey = 'workload_threshold';
+
+  static const defaultThreshold = debugLowWarningThreshold ? 5 : 50;
 
   /// Reads the saved settings, falling back to the defaults from CLAUDE.md.
   static Future<Settings> load(CardStore store) async {
-    final settings = Settings._(store);
-    settings._autoPlay = (await store.getSetting(_autoPlayKey)) != 'false';
-    settings._countdownSeconds =
-        int.tryParse(await store.getSetting(_countdownKey) ?? '') ?? 4;
-    settings._newCardsPerDay =
-        int.tryParse(await store.getSetting(_newPerDayKey) ?? '') ?? 10;
-    return settings;
+    final s = Settings._(store);
+    Future<int?> readInt(String key) async =>
+        int.tryParse(await store.getSetting(key) ?? '');
+    s._autoPlay = (await store.getSetting(_autoPlayKey)) != 'false';
+    s._countdownSeconds = await readInt(_countdownKey) ?? 4;
+    s._cardsPerSession = await readInt(_cardsPerSessionKey) ?? 10;
+    s._workloadWarning = (await store.getSetting(_warningOnKey)) != 'false';
+    s._warningThreshold = await readInt(_thresholdKey) ?? defaultThreshold;
+    return s;
   }
 
   bool _autoPlay = true;
   int _countdownSeconds = 4;
-  int _newCardsPerDay = 10;
+  int _cardsPerSession = 10;
+  bool _workloadWarning = true;
+  int _warningThreshold = defaultThreshold;
 
   /// When on, "your turn" counts down and then plays the answer. When off,
   /// it waits for play.
@@ -39,24 +53,34 @@ class Settings extends ChangeNotifier {
   /// Length of the "your turn" countdown.
   int get countdownSeconds => _countdownSeconds;
 
-  /// How many never-seen cards each deck introduces per day.
-  int get newCardsPerDay => _newCardsPerDay;
+  /// How many cards a Learn or Review session takes.
+  int get cardsPerSession => _cardsPerSession;
 
-  Future<void> setAutoPlay(bool value) async {
-    _autoPlay = value;
-    notifyListeners();
-    await _store.setSetting(_autoPlayKey, '$value');
-  }
+  /// Whether to warn before learning more when lots of reviews are coming.
+  bool get workloadWarning => _workloadWarning;
 
-  Future<void> setCountdownSeconds(int value) async {
-    _countdownSeconds = value;
-    notifyListeners();
-    await _store.setSetting(_countdownKey, '$value');
-  }
+  /// Warn when any of the next few days has this many reviews due, or more.
+  int get warningThreshold => _warningThreshold;
 
-  Future<void> setNewCardsPerDay(int value) async {
-    _newCardsPerDay = value;
+  Future<void> setAutoPlay(bool value) =>
+      _save(_autoPlayKey, value, () => _autoPlay = value);
+
+  Future<void> setCountdownSeconds(int value) =>
+      _save(_countdownKey, value, () => _countdownSeconds = value);
+
+  Future<void> setCardsPerSession(int value) =>
+      _save(_cardsPerSessionKey, value, () => _cardsPerSession = value);
+
+  Future<void> setWorkloadWarning(bool value) =>
+      _save(_warningOnKey, value, () => _workloadWarning = value);
+
+  Future<void> setWarningThreshold(int value) =>
+      _save(_thresholdKey, value, () => _warningThreshold = value);
+
+  /// Applies a change, redraws listeners, and saves it.
+  Future<void> _save(String key, Object value, void Function() apply) async {
+    apply();
     notifyListeners();
-    await _store.setSetting(_newPerDayKey, '$value');
+    await _store.setSetting(key, '$value');
   }
 }
