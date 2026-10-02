@@ -222,3 +222,57 @@ Once a card's answer has played, you grade it, and the session moves to the next
 - **Records:** `(cards, lastRatings)` groups two values like a Python tuple, and `final (cards, lastRatings) = data;` unpacks it.
 - **Destructuring in patterns:** `RemoteVolumeAdjust(:final direction) => ...` matches the input *and* pulls out its `direction` in one go.
 - **The compiler as a checklist:** adding `Grade` to the sealed `Command` class made the controller's `switch` fail to compile until grading was handled. Removing `Next` did the same for every place that used it.
+
+## Step 5: FSRS scheduling, the daily queue, and settings
+
+### What it does
+
+- **Today's queue.** A review plays today's queue instead of the whole deck: due cards first (oldest due first), then up to *N* new cards per deck per day (a setting, default 10). The home screen and each deck show "Due 3 · New 10".
+- **Review all decks** plays due cards from every deck in the order they fell due, then each deck's new cards.
+- **Cards come back in the same session:**
+  - A card graded **wrong** comes back after its learning step.
+  - A **new** card graded correct also comes back once (its second learning step) before it "graduates" to being due days later.
+  - If nothing else is left, returning cards play early instead of leaving you in silence. Anything due more than 20 minutes ahead waits for a later session.
+- **Debug spacings.** While testing, the learning steps are **10 s and 30 s** instead of 1 min and 10 min. The switch is `debugShortSteps` in `lib/scheduling/card_scheduler.dart`, and it must be turned off before real use.
+- **Due labels.** Each card in a deck shows when it's next due: "new", "due now", "in 30 s", "in 3 days".
+- **Settings** (⋮ menu): auto-play the answer, countdown length, new cards per day.
+
+### How FSRS fits in
+
+FSRS (Free Spaced Repetition Scheduler) keeps two numbers per card:
+
+- **Stability:** roughly how many days until you'd have a 90 % chance of remembering it.
+- **Difficulty:** how hard the card is for you.
+
+Each grade updates both, and the next due date is set so that you'll review the card when your chance of remembering it has dropped to the target (0.9, "desired retention"). Cards you know well get longer and longer gaps, and cards you get wrong come back soon.
+
+### The first database upgrade (migration)
+
+Your phone's database was created by step 2's code (version 1). Step 5 needs new columns, so the database now has a version number and upgrade steps:
+
+- **Old database (version 1):** when the app opens it, `onUpgrade` runs "upgrade to version 2". That step adds the `fsrs_*` columns to `cards`, creates a `settings` table, and **replays every review you've logged** through FSRS to rebuild each card's schedule. The replay is why `CLAUDE.md` insisted on logging every review from day one.
+- **Brand-new database:** it's built as version 1, then upgraded the same way, so both paths always end up identical.
+- **Safety:** sqflite runs the upgrade inside a transaction, so a failed upgrade leaves the old database untouched. `test/data/migration_test.dart` builds an old database and checks the upgrade.
+
+### The files
+
+| File | What it does |
+|---|---|
+| `lib/scheduling/card_scheduler.dart` | Wraps the fsrs package: schedule + rating → next schedule. The debug-steps switch lives here. |
+| `lib/scheduling/daily_queue.dart` | Builds today's queue (per deck or all decks) and the "Due · New" counts. |
+| `lib/session/session_queue.dart` | Picks the next card during a session and brings graded cards back when they're due soon. |
+| `lib/session/review_recorder.dart` | `ReviewService`: works out the new schedule and saves it together with the review, in one transaction. |
+| `lib/data/database.dart` | Now version 2, with the upgrade step and the review replay. |
+| `lib/data/models.dart` | `CardSchedule` (a card's FSRS state); `VocabCard.schedule` is null for new cards. `toDbTime` stores times so they sort correctly as text. |
+| `lib/data/card_store.dart` | Queries for due cards, new cards, new cards started today; saving a review with its schedule; settings. |
+| `lib/data/settings.dart` | The settings, loaded once at startup and saved on every change. |
+| `lib/ui/settings_screen.dart`, `due_label.dart` | The settings screen, and the "in 3 days" labels. |
+| `lib/ui/decks_screen.dart`, `deck_screen.dart` | "Review all decks", today's counts, due labels. |
+| `test/scheduling/`, `test/session/session_queue_test.dart`, `test/data/migration_test.dart`, `test/ui/due_label_test.dart` | The scheduler, the daily queue, the in-session queue, the upgrade and the labels. |
+
+### Dart ideas used in step 5
+
+- **Import prefixes:** `import 'package:fsrs/fsrs.dart' as fsrs;` puts everything behind `fsrs.`, like `import fsrs` in Python versus `from fsrs import *`. That avoids the clash between fsrs's `Card`/`State` and Flutter's.
+- **Null-aware list elements:** `[toDbTime(now), ?deckId]` adds `deckId` only if it isn't null.
+- **Destructuring loops:** `for (final MapEntry(key: cardId, value: schedule) in schedules.entries)` unpacks each entry, like `for card_id, schedule in schedules.items()`.
+- **A test bug worth remembering:** a helper reused a card object loaded *before* an earlier grade, so its schedule was stale. Data read from a database is a snapshot; read it again after changing it.

@@ -16,7 +16,8 @@
 //   once, so it also counts while you replay the answer (or the card). Before
 //   that, stray presses do nothing.
 //
-// Replay restarts the card from its prompt. After the last card is graded the
+// Replay restarts the card from its prompt. Which card comes next is up to
+// the SessionQueue (wrong cards come back); when it has nothing left, the
 // session is finished.
 
 import 'dart:async';
@@ -28,6 +29,7 @@ import '../data/models.dart';
 import 'commands.dart';
 import 'review_recorder.dart';
 import 'session_audio.dart';
+import 'session_queue.dart';
 
 enum SessionPhase {
   promptPlaying,
@@ -49,7 +51,7 @@ class SessionController extends ChangeNotifier {
   // `this._audio` fills the private field `_audio`, while callers still
   // write `audio:` (Dart drops the underscore from the parameter's name).
   SessionController({
-    required List<VocabCard> cards,
+    required this._queue,
     required this._audio,
     required this._recorder,
     required this._resolvePath,
@@ -57,11 +59,11 @@ class SessionController extends ChangeNotifier {
     this.autoPlay = true,
     this._periodicTimer = Timer.periodic,
     this._clock = DateTime.now,
-  }) : _cards = List.unmodifiable(cards) {
+  }) {
     _finishedSubscription = _audio.finished.listen((_) => _onAudioFinished());
   }
 
-  final List<VocabCard> _cards;
+  final SessionQueue _queue;
   final SessionAudio _audio;
   final ReviewRecorder _recorder;
   final String Function(String relativePath) _resolvePath;
@@ -77,7 +79,8 @@ class SessionController extends ChangeNotifier {
   final bool autoPlay;
 
   SessionPhase _phase = SessionPhase.promptPlaying;
-  int _cardIndex = 0;
+  VocabCard? _current;
+  int _cardsPlayed = 0;
   int? _countdownRemaining;
   Timer? _countdown;
 
@@ -89,13 +92,16 @@ class SessionController extends ChangeNotifier {
 
   SessionPhase get phase => _phase;
 
-  /// Zero-based position in the session.
-  int get cardIndex => _cardIndex;
-  int get cardCount => _cards.length;
+  /// How many cards have been started so far, counting a returning card each
+  /// time it comes back. The current card is number [cardsPlayed].
+  int get cardsPlayed => _cardsPlayed;
+
+  /// Cards still waiting after the current one (including ones coming back).
+  int get remaining => _queue.remaining;
 
   /// The card being played, or null once the session is finished.
   VocabCard? get currentCard =>
-      _phase == SessionPhase.finished ? null : _cards[_cardIndex];
+      _phase == SessionPhase.finished ? null : _current;
 
   /// Seconds left in the "your turn" countdown, or null when not counting.
   int? get countdownRemaining => _countdownRemaining;
@@ -107,13 +113,7 @@ class SessionController extends ChangeNotifier {
   int get wrongCount => _wrongCount;
 
   /// Starts the session with the first card's prompt.
-  Future<void> start() async {
-    if (_cards.isEmpty) {
-      _setPhase(SessionPhase.finished);
-      return;
-    }
-    await _playPrompt();
-  }
+  Future<void> start() => _nextCard();
 
   /// Applies one command. Every command from every source comes through here.
   Future<void> handle(Command command) async {
@@ -160,7 +160,7 @@ class SessionController extends ChangeNotifier {
 
   Future<void> _grade(Grade grade) async {
     if (!canGrade) return; // Too early: a stray press.
-    final card = _cards[_cardIndex];
+    final card = _current!;
     // Close the gate at once, so a second quick press can't grade twice.
     _answerHeard = false;
     if (grade.rating == Rating.again) {
@@ -168,19 +168,22 @@ class SessionController extends ChangeNotifier {
     } else {
       _correctCount++;
     }
-    await _recorder.record(card, grade, _clock());
+    final updated = await _recorder.record(card, grade, _clock());
+    _queue.graded(updated); // It may come back later this session.
     await _nextCard();
   }
 
   Future<void> _nextCard() async {
-    if (_cardIndex + 1 < _cards.length) {
-      _cardIndex++;
-      await _playPrompt();
-    } else {
+    final next = _queue.next();
+    if (next == null) {
       _cancelCountdown();
       _setPhase(SessionPhase.finished);
       await _audio.stop();
+      return;
     }
+    _current = next;
+    _cardsPlayed++;
+    await _playPrompt();
   }
 
   /// Called when the current clip plays to its end.
@@ -217,13 +220,13 @@ class SessionController extends ChangeNotifier {
   Future<void> _playPrompt() async {
     _cancelCountdown();
     _setPhase(SessionPhase.promptPlaying);
-    await _audio.play(_resolvePath(_cards[_cardIndex].promptAudioPath));
+    await _audio.play(_resolvePath(_current!.promptAudioPath));
   }
 
   Future<void> _playAnswer() async {
     _cancelCountdown();
     _setPhase(SessionPhase.answerPlaying);
-    await _audio.play(_resolvePath(_cards[_cardIndex].answerAudioPath));
+    await _audio.play(_resolvePath(_current!.answerAudioPath));
   }
 
   void _cancelCountdown() {

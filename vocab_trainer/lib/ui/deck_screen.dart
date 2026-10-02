@@ -1,5 +1,6 @@
-// One deck's cards, with buttons to play each prompt and answer, so you can
-// check an import worked. Also where a deck is deleted.
+// One deck: a Review button with today's counts, and the deck's cards with
+// play buttons, last result and when each is due. Also where a deck is
+// deleted.
 
 import 'dart:async';
 
@@ -10,20 +11,25 @@ import 'package:path/path.dart' as p;
 
 import '../data/deck_library.dart';
 import '../data/models.dart';
+import '../scheduling/daily_queue.dart';
+import 'due_label.dart';
 
-/// Builds the session screen for a deck. Passed down from main.dart, so the
-/// deck screens don't need to know about the audio handler.
-typedef SessionBuilder = Widget Function(Deck deck, List<VocabCard> cards);
+/// Builds the session screen for a queue of cards. [title] is the deck's
+/// name or "All decks". Passed down from main.dart, so the deck screens
+/// don't need to know about the audio handler or settings.
+typedef SessionBuilder = Widget Function(String title, List<VocabCard> cards);
 
 class DeckScreen extends StatefulWidget {
   const DeckScreen({
     super.key,
     required this.library,
+    required this.queues,
     required this.deck,
     required this.buildSession,
   });
 
   final DeckLibrary library;
+  final DailyQueueBuilder queues;
   final Deck deck;
   final SessionBuilder buildSession;
 
@@ -31,20 +37,27 @@ class DeckScreen extends StatefulWidget {
   State<DeckScreen> createState() => _DeckScreenState();
 }
 
-/// The deck's cards plus each card's latest rating ({card id: rating}).
+/// The deck's cards, each card's latest rating ({card id: rating}), and
+/// today's counts.
 ///
-/// `(A, B)` is a Dart *record*: a small fixed group of values, like a Python
-/// tuple, with types checked by the compiler.
-typedef _DeckData = (List<VocabCard> cards, Map<int, int> lastRatings);
+/// `(A, B, C)` is a Dart *record*: a small fixed group of values, like a
+/// Python tuple, with types checked by the compiler.
+typedef _DeckData = (
+  List<VocabCard> cards,
+  Map<int, int> lastRatings,
+  QueueSummary today,
+);
 
 class _DeckScreenState extends State<DeckScreen> {
   late Future<_DeckData> _data = _load();
 
   Future<_DeckData> _load() async {
     final store = widget.library.store;
+    final id = widget.deck.id;
     return (
-      await store.cardsInDeck(widget.deck.id),
-      await store.lastRatings(widget.deck.id),
+      await store.cardsInDeck(id),
+      await store.lastRatings(id),
+      await widget.queues.summary(deckId: id),
     );
   }
 
@@ -69,11 +82,12 @@ class _DeckScreenState extends State<DeckScreen> {
     }
   }
 
-  Future<void> _startSession(List<VocabCard> cards) async {
+  Future<void> _startSession() async {
     await _player.stop(); // Don't let a preview overlap the session.
-    if (!mounted) return;
+    final queue = await widget.queues.build(deckId: widget.deck.id);
+    if (!mounted || queue.isEmpty) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => widget.buildSession(widget.deck, cards),
+      builder: (_) => widget.buildSession(widget.deck.name, queue),
     ));
     // Reload to show the session's grades. Braces, not `=>` (see NOTES.md).
     if (mounted) {
@@ -127,10 +141,11 @@ class _DeckScreenState extends State<DeckScreen> {
           if (data == null) {
             return const Center(child: CircularProgressIndicator());
           }
-          // Unpack the record into two variables, like `a, b = pair` in Python.
-          final (cards, lastRatings) = data;
+          // Unpack the record, like `a, b, c = triple` in Python.
+          final (cards, lastRatings, today) = data;
+          final now = DateTime.now();
           return ListView.separated(
-            // One extra item at the top: the Start session button.
+            // One extra item at the top: the Review button.
             itemCount: cards.length + 1,
             separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, i) => i == 0
@@ -138,14 +153,16 @@ class _DeckScreenState extends State<DeckScreen> {
                     padding: const EdgeInsets.all(12),
                     child: FilledButton.icon(
                       icon: const Icon(Icons.play_circle_outline),
-                      label: const Text('Start session'),
-                      onPressed:
-                          cards.isEmpty ? null : () => _startSession(cards),
+                      label: Text(today.total == 0
+                          ? 'Nothing to review right now'
+                          : 'Review · Due ${today.due} · New ${today.newCards}'),
+                      onPressed: today.total == 0 ? null : _startSession,
                     ),
                   )
                 : _CardTile(
                     card: cards[i - 1],
                     lastRating: lastRatings[cards[i - 1].id],
+                    dueLabel: describeDue(cards[i - 1].schedule, now),
                     onPlay: _play,
                   ),
           );
@@ -161,6 +178,7 @@ class _CardTile extends StatelessWidget {
   const _CardTile({
     required this.card,
     required this.lastRating,
+    required this.dueLabel,
     required this.onPlay,
   });
 
@@ -169,6 +187,9 @@ class _CardTile extends StatelessWidget {
   /// The FSRS rating number of the latest review (1 = again/wrong), or null
   /// if the card has never been graded.
   final int? lastRating;
+
+  /// When the card is next due, e.g. "new", "due now", "in 3 days".
+  final String dueLabel;
   final void Function(String relativePath) onPlay;
 
   @override
@@ -194,10 +215,16 @@ class _CardTile extends StatelessWidget {
               ],
             ),
           ),
-          if (rating != null)
-            rating == Rating.again.value
-                ? const Icon(Icons.close, color: Colors.red)
-                : const Icon(Icons.check, color: Colors.green),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (rating != null)
+                rating == Rating.again.value
+                    ? const Icon(Icons.close, color: Colors.red)
+                    : const Icon(Icons.check, color: Colors.green),
+              Text(dueLabel, style: Theme.of(context).textTheme.labelSmall),
+            ],
+          ),
         ],
       ),
     );

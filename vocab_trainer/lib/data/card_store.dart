@@ -90,18 +90,100 @@ class CardStore {
 
   /// Logs one graded attempt. [rating] is the FSRS rating's number
   /// (1 = again ... 4 = easy); [inputMethod] is e.g. 'button'.
+  ///
+  /// [executor] lets [recordReview] run this inside its transaction.
   Future<void> insertReview({
     required int cardId,
     required int rating,
     required DateTime reviewedAt,
     required String inputMethod,
+    DatabaseExecutor? executor,
   }) =>
-      _db.insert('reviews', {
+      (executor ?? _db).insert('reviews', {
         'card_id': cardId,
         'rating': rating,
-        'reviewed_at': reviewedAt.toUtc().toIso8601String(),
+        'reviewed_at': toDbTime(reviewedAt),
         'input_method': inputMethod,
       });
+
+  /// Logs a review and saves the card's new schedule together: both or
+  /// neither, so the log and the schedule can never disagree.
+  Future<void> recordReview({
+    required int cardId,
+    required int rating,
+    required DateTime reviewedAt,
+    required String inputMethod,
+    required CardSchedule schedule,
+  }) =>
+      _db.transaction((txn) async {
+        await insertReview(
+          cardId: cardId,
+          rating: rating,
+          reviewedAt: reviewedAt,
+          inputMethod: inputMethod,
+          executor: txn,
+        );
+        await txn.update('cards', schedule.toColumns(),
+            where: 'id = ?', whereArgs: [cardId]);
+      });
+
+  /// Cards whose review is due at [now], earliest due first. All decks when
+  /// [deckId] is null.
+  Future<List<VocabCard>> dueCards({int? deckId, required DateTime now}) async {
+    final rows = await _db.query(
+      'cards',
+      where: 'fsrs_due IS NOT NULL AND fsrs_due <= ?'
+          '${deckId == null ? '' : ' AND deck_id = ?'}',
+      // `?deckId` adds deckId to the list only if it isn't null.
+      whereArgs: [toDbTime(now), ?deckId],
+      orderBy: 'fsrs_due, id',
+    );
+    return rows.map(VocabCard.fromRow).toList();
+  }
+
+  /// Up to [limit] never-graded cards from a deck, in import order.
+  Future<List<VocabCard>> newCards({
+    required int deckId,
+    required int limit,
+  }) async {
+    final rows = await _db.query(
+      'cards',
+      where: 'deck_id = ? AND fsrs_due IS NULL',
+      whereArgs: [deckId],
+      orderBy: 'id',
+      limit: limit,
+    );
+    return rows.map(VocabCard.fromRow).toList();
+  }
+
+  /// How many of a deck's cards had their first ever review at or after
+  /// [since]: the new cards already introduced today, which count against
+  /// the daily new-card limit.
+  Future<int> cardsFirstReviewedSince({
+    required int deckId,
+    required DateTime since,
+  }) async {
+    final rows = await _db.rawQuery('''
+      SELECT COUNT(*) AS n FROM cards c
+      WHERE c.deck_id = ?
+        AND (SELECT MIN(r.reviewed_at) FROM reviews r WHERE r.card_id = c.id)
+            >= ?''', [deckId, toDbTime(since)]);
+    return rows.single['n'] as int;
+  }
+
+  /// A saved setting, or null if it has never been set.
+  Future<String?> getSetting(String key) async {
+    final rows = await _db.query('settings',
+        columns: ['value'], where: 'key = ?', whereArgs: [key]);
+    return rows.isEmpty ? null : rows.single['value'] as String;
+  }
+
+  Future<void> setSetting(String key, String value) => _db.insert(
+        'settings',
+        {'key': key, 'value': value},
+        // Overwrite the old value if the key already exists.
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
 
   /// The most recent rating of each reviewed card in a deck, as
   /// {card id: rating}. Cards never reviewed are left out.

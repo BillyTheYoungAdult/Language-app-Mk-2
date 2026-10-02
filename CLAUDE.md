@@ -2,7 +2,7 @@
 
 Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
 
-**Status:** steps 0–4 done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; screens in `lib/ui/`). Next: roadmap step 5. Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
+**Status:** steps 0–5 done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS and queues in `lib/scheduling/`; screens in `lib/ui/`). Next: step 5b (see Scheduling). Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
 
 ## What we're building
 
@@ -93,7 +93,14 @@ abstract class CommandSource {
 
 - FSRS via the `fsrs` package: correct → `Rating.good`, wrong → `Rating.again`. The AI grader may later use all four ratings.
 - Desired retention 0.9 and the default learning steps (1 min, 10 min), so failed cards come back within the same session.
-- Daily queue: due cards first, then a capped number of new cards (a setting; start at 10).
+- **DEBUG, temporary:** steps are shortened to 10 s / 30 s (`debugShortSteps` in `lib/scheduling/card_scheduler.dart`) for testing. Set it to false before real use; a test asserts it's on, so that test changes too.
+- Daily queue: due cards first, then a capped number of new cards (a setting; start at 10), per deck. "Review all decks" plays due cards from every deck in due order, then each deck's new cards up to its own allowance.
+- In a session, a card due again within 20 min (a wrong answer, or a new card's learning step) comes back; when nothing else is left it plays early rather than waiting.
+- **Agreed 2026-10-02, to build after step 5 is tested (step 5b): sessions of N cards plus a workload warning, replacing the new-cards-per-day cap.**
+  - A session takes up to N cards (setting "cards per session", default 10): due first (most overdue first), then new. Cards that come back within the session don't count towards N; the session ends when its N cards are done. Same for "Review all decks".
+  - Workload check: reviews due by the end of today (incl. overdue), tomorrow, +2 and +3 days. If any exceeds the threshold (setting, default 50), warn before any batch that would add new cards (at the end of a session, and when tapping Review), not when the batch is reviews only.
+  - The message: "Just to let you know before you start learning even MORE words, you're already set to review X by the end of the day / tomorrow / ...". Options: "Yes, I'm fine with that" (closes the message; when starting a session, the session starts), "On second thought, I'll learn some more later" (cancel), "Please don't show me this again" (turns the warning off; re-enable in Settings).
+  - Settings: warning on/off, warning threshold, cards per session. The "new cards per day" setting goes.
 
 ## Controls: default mapping plus user remapping
 
@@ -137,9 +144,9 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
 - [x] 2. Data layer + import: folder of audio files + CSV manifest (prompt_file, answer_file, prompt_text, answer_text)
 - [x] 3. Session player: state machine with play/pause only; background playback via `audio_service` + `just_audio`
 - [x] 4. Grading via the mapped buttons + review logging
-- [ ] 5. FSRS scheduling, daily queue, settings (auto-play, countdown, new cards per day)
+- [x] 5. FSRS scheduling, daily queue, settings (auto-play, countdown, new cards per day)
 - [ ] 6. "Customise buttons" wizard (default mapping + press-to-assign, built on the probe's listeners)
-- Later: a short animation and sound when a card is graded correct; voice commands + mic choice; in-app recording; per-card history strip (green/red lines in chronological order, drawn from `reviews`); AI vocab lists; pronunciation grading
+- Later: a bar chart of reviews due per day over the coming week, viewable any time; a short animation and sound when a card is graded correct; an option to change how cards are ordered for review (now: due order); an option to exclude decks from "Review all decks"; a "continuous mode" that keeps going after today's queue (more new cards beyond the daily limit, and/or cards before they're due) until you quit or nothing is left; voice commands + mic choice; in-app recording; per-card history strip (green/red lines in chronological order, drawn from `reviews`); AI vocab lists; pronunciation grading
 
 ## Planned packages
 

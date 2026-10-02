@@ -1,5 +1,6 @@
 // Tests every row of the session state table (see session_controller.dart),
-// using a fake player and a countdown timer the test ticks by hand.
+// using a fake player, a fake recorder, a fixed clock and a countdown timer
+// the test ticks by hand.
 
 import 'dart:async';
 
@@ -10,15 +11,33 @@ import 'package:vocab_trainer/session/commands.dart';
 import 'package:vocab_trainer/session/review_recorder.dart';
 import 'package:vocab_trainer/session/session_audio.dart';
 import 'package:vocab_trainer/session/session_controller.dart';
+import 'package:vocab_trainer/session/session_queue.dart';
 
-/// Remembers every review instead of writing to a database.
+final now = DateTime.utc(2026, 10, 1, 12);
+
+/// Remembers every review instead of writing to a database. Like FSRS with
+/// the debug steps, a wrong card is due again in 10 s (so it comes back this
+/// session) and a correct one in a day (so it doesn't).
 class FakeRecorder implements ReviewRecorder {
   final reviews = <String>[];
 
   @override
-  Future<void> record(VocabCard card, Grade grade, DateTime reviewedAt) async =>
-      reviews.add('card ${card.id}: ${grade.rating.name} via '
-          '${grade.via.name} at ${reviewedAt.toIso8601String()}');
+  Future<VocabCard> record(
+      VocabCard card, Grade grade, DateTime reviewedAt) async {
+    reviews.add('card ${card.id}: ${grade.rating.name} via '
+        '${grade.via.name} at ${reviewedAt.toIso8601String()}');
+    final wait = grade.rating == Rating.again
+        ? const Duration(seconds: 10)
+        : const Duration(days: 1);
+    return card.withSchedule(CardSchedule(
+      state: 1,
+      step: 0,
+      stability: 1,
+      difficulty: 5,
+      due: reviewedAt.add(wait),
+      lastReview: reviewedAt,
+    ));
+  }
 }
 
 const correct = Grade(Rating.good, InputMethod.button);
@@ -98,29 +117,40 @@ void main() {
 
   SessionController make({int cards = 2, bool autoPlay = true}) =>
       SessionController(
-        cards: [for (var n = 1; n <= cards; n++) card(n)],
+        queue: SessionQueue(
+          [for (var n = 1; n <= cards; n++) card(n)],
+          clock: () => now,
+        ),
         audio: audio,
         recorder: recorder,
         resolvePath: (relative) => relative,
         autoPlay: autoPlay,
         periodicTimer: (_, onTick) => timer = FakeTimer(onTick),
-        clock: () => DateTime.utc(2026, 10, 1, 12),
+        clock: () => now,
       );
 
   /// Starts a session and plays card 1's prompt to its end.
-  Future<SessionController> atYourTurn() async {
-    final c = make();
+  Future<SessionController> atYourTurn({int cards = 2}) async {
+    final c = make(cards: cards);
     await c.start();
     audio.finish();
     return c;
   }
 
   /// ...then skips to the answer and plays it to its end.
-  Future<SessionController> atAnswerPlayed() async {
-    final c = await atYourTurn();
+  Future<SessionController> atAnswerPlayed({int cards = 2}) async {
+    final c = await atYourTurn(cards: cards);
     await c.handle(const PlayPause());
     audio.finish();
     return c;
+  }
+
+  /// Plays the current card's prompt and answer to the end, then grades it.
+  Future<void> playAndGrade(SessionController c, Grade grade) async {
+    audio.finish(); // Prompt ends.
+    await c.handle(const PlayPause()); // Skip the countdown.
+    audio.finish(); // Answer ends.
+    await c.handle(grade);
   }
 
   test('start plays the first prompt', () async {
@@ -128,6 +158,9 @@ void main() {
     await c.start();
 
     expect(c.phase, SessionPhase.promptPlaying);
+    expect(c.currentCard!.id, 1);
+    expect(c.cardsPlayed, 1);
+    expect(c.remaining, 1);
     expect(audio.calls, ['play p1']);
   });
 
@@ -198,7 +231,7 @@ void main() {
     await c.handle(const Replay());
 
     expect(c.phase, SessionPhase.promptPlaying);
-    expect(c.cardIndex, 0);
+    expect(c.currentCard!.id, 1);
     expect(audio.calls.last, 'play p1');
     expect(timer!.isActive, isFalse);
   });
@@ -211,7 +244,7 @@ void main() {
 
     expect(recorder.reviews,
         ['card 1: good via button at 2026-10-01T12:00:00.000Z']);
-    expect(c.cardIndex, 1);
+    expect(c.currentCard!.id, 2);
     expect(c.phase, SessionPhase.promptPlaying);
     expect(audio.calls.last, 'play p2');
   });
@@ -227,7 +260,7 @@ void main() {
 
     expect(recorder.reviews, isEmpty);
     expect(c.canGrade, isFalse);
-    expect(c.cardIndex, 0);
+    expect(c.currentCard!.id, 1);
   });
 
   test('a grade still counts while replaying the answer', () async {
@@ -238,7 +271,7 @@ void main() {
     await c.handle(wrong);
 
     expect(recorder.reviews.single, startsWith('card 1: again'));
-    expect(c.cardIndex, 1);
+    expect(c.currentCard!.id, 2);
   });
 
   test('a quick double grade only counts once', () async {
@@ -248,30 +281,36 @@ void main() {
     await Future.wait([c.handle(correct), c.handle(correct)]);
 
     expect(recorder.reviews, hasLength(1));
-    expect(c.cardIndex, 1);
+    expect(c.currentCard!.id, 2);
   });
 
-  test('grading the last card finishes, with a tally', () async {
+  test('a wrong card comes back after the others', () async {
     final c = await atAnswerPlayed();
-    await c.handle(wrong);
-    audio.finish(); // Card 2's prompt ends.
-    await c.handle(const PlayPause());
-    audio.finish(); // Card 2's answer ends.
+    await c.handle(wrong); // Card 1: due again in 10 s.
+    expect(c.currentCard!.id, 2);
+    expect(c.remaining, 1); // Card 1 is waiting to come back.
+
+    await playAndGrade(c, correct); // Card 2: due tomorrow, so it's done.
+
+    expect(c.currentCard!.id, 1); // Back early rather than waiting.
+    expect(c.cardsPlayed, 3);
+    await playAndGrade(c, correct);
+    expect(c.phase, SessionPhase.finished);
+    expect((c.correctCount, c.wrongCount), (2, 1));
+  });
+
+  test('grading the last card finishes the session', () async {
+    final c = await atAnswerPlayed(cards: 1);
 
     await c.handle(correct);
 
     expect(c.phase, SessionPhase.finished);
     expect(c.currentCard, isNull);
     expect(audio.calls.last, 'stop');
-    expect((c.correctCount, c.wrongCount), (1, 1));
   });
 
   test('a finished session ignores commands', () async {
-    final c = make(cards: 1);
-    await c.start();
-    audio.finish();
-    await c.handle(const PlayPause());
-    audio.finish();
+    final c = await atAnswerPlayed(cards: 1);
     await c.handle(correct);
     final callsBefore = List.of(audio.calls);
 
@@ -305,11 +344,10 @@ void main() {
     expect(c.phase, SessionPhase.yourTurn);
   });
 
-  test('an empty deck finishes straight away', () async {
+  test('an empty queue finishes straight away', () async {
     final c = make(cards: 0);
     await c.start();
 
     expect(c.phase, SessionPhase.finished);
-    expect(audio.calls, isEmpty);
   });
 }

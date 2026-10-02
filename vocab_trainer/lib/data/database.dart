@@ -1,19 +1,26 @@
-// Opens the SQLite database and creates the tables.
+// Opens the SQLite database and creates or upgrades the tables.
 //
 // sqflite is the Flutter equivalent of Python's sqlite3 module: you write SQL
 // as strings and get rows back as maps (like sqlite3.Row).
 
+import 'package:flutter/foundation.dart';
+import 'package:fsrs/fsrs.dart' show Rating;
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
-/// Bump this when the tables change, and add the change to [_upgrade].
-/// Step 5 (FSRS scheduling) will be the first upgrade.
-const schemaVersion = 1;
+import '../scheduling/card_scheduler.dart';
+import 'models.dart';
 
-/// Opens (creating if needed) the app's database.
+/// Bump this when the tables change, and add an upgrade step below.
 ///
-/// [factory] and [path] are only passed by tests, which use an in-memory
-/// SQLite that runs on the laptop. The app uses the defaults.
+/// 1: decks, cards, reviews (step 2).
+/// 2: FSRS columns on cards, and a settings table (step 5).
+const schemaVersion = 2;
+
+/// Opens (creating or upgrading if needed) the app's database.
+///
+/// [factory] and [path] are only passed by tests, which use SQLite running on
+/// the laptop. The app uses the defaults.
 Future<Database> openAppDatabase({
   DatabaseFactory? factory,
   String? path,
@@ -28,14 +35,27 @@ Future<Database> openAppDatabase({
       // SQLite ignores REFERENCES (foreign keys) unless this is switched on
       // for every connection. With it on, deleting a deck deletes its cards.
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
-      onCreate: _create,
-      onUpgrade: _upgrade,
+      // A brand-new database is built the same way an old one is upgraded:
+      // version 1's tables, then every upgrade step in order. That way both
+      // paths always end up with identical tables.
+      onCreate: (db, version) async {
+        await createSchemaVersion1(db);
+        await _upgradeToVersion2(db);
+      },
+      // An existing database from an older app version: apply each step it
+      // hasn't had yet. sqflite runs this inside a transaction, so a failed
+      // upgrade leaves the old database untouched.
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) await _upgradeToVersion2(db);
+      },
     ),
   );
 }
 
-/// Runs once, the first time the app opens the database.
-Future<void> _create(Database db, int version) async {
+/// The original tables (step 2). Public only so the migration test can build
+/// an old-style database to upgrade.
+@visibleForTesting
+Future<void> createSchemaVersion1(Database db) async {
   // Times are stored as ISO-8601 text in UTC, e.g. 2026-10-01T12:00:00.000Z,
   // which sorts correctly as text.
   await db.execute('''
@@ -58,7 +78,7 @@ Future<void> _create(Database db, int version) async {
       created_at TEXT NOT NULL
     )''');
   await db.execute('CREATE INDEX cards_deck_id ON cards(deck_id)');
-  // One row per graded attempt. Empty until grading arrives in step 4.
+  // One row per graded attempt.
   await db.execute('''
     CREATE TABLE reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,7 +91,45 @@ Future<void> _create(Database db, int version) async {
   await db.execute('CREATE INDEX reviews_card_id ON reviews(card_id)');
 }
 
-/// Runs when an existing database is older than [schemaVersion]. Each future
-/// version adds an `if (oldVersion < N)` block, so a phone several versions
-/// behind applies every change in order.
-Future<void> _upgrade(Database db, int oldVersion, int newVersion) async {}
+/// Step 5: FSRS scheduling columns on cards, and a settings table.
+Future<void> _upgradeToVersion2(Database db) async {
+  // A new card has all of these NULL until its first review.
+  for (final column in [
+    'fsrs_state INTEGER',
+    'fsrs_step INTEGER',
+    'fsrs_stability REAL',
+    'fsrs_difficulty REAL',
+    'fsrs_due TEXT',
+    'fsrs_last_review TEXT',
+  ]) {
+    await db.execute('ALTER TABLE cards ADD COLUMN $column');
+  }
+  await db.execute('CREATE INDEX cards_fsrs_due ON cards(fsrs_due)');
+  await db.execute(
+      'CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  await _rebuildSchedulesFromReviews(db);
+}
+
+/// Replays every logged review through FSRS, in order, to work out each
+/// card's schedule. This is why CLAUDE.md says to log every review from day
+/// one: the review log is the history, and schedules can always be rebuilt
+/// from it.
+Future<void> _rebuildSchedulesFromReviews(Database db) async {
+  final scheduler = CardScheduler(enableFuzzing: false);
+  final reviews =
+      await db.query('reviews', orderBy: 'card_id, reviewed_at, id');
+  final schedules = <int, CardSchedule>{};
+  for (final review in reviews) {
+    final cardId = review['card_id'] as int;
+    schedules[cardId] = scheduler.review(
+      cardId: cardId,
+      current: schedules[cardId],
+      rating: Rating.fromValue(review['rating'] as int),
+      at: DateTime.parse(review['reviewed_at'] as String),
+    );
+  }
+  for (final MapEntry(key: cardId, value: schedule) in schedules.entries) {
+    await db.update('cards', schedule.toColumns(),
+        where: 'id = ?', whereArgs: [cardId]);
+  }
+}

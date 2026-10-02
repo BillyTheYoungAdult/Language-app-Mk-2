@@ -1,5 +1,5 @@
-// App entry point: starts the audio service, opens the database, and shows
-// the decks screen. The controls probe is reachable from its menu.
+// App entry point: starts the audio service, opens the database, loads the
+// settings, and shows the decks screen.
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
@@ -9,13 +9,18 @@ import 'audio/app_audio_handler.dart';
 import 'data/card_store.dart';
 import 'data/database.dart';
 import 'data/deck_library.dart';
+import 'data/settings.dart';
 import 'probe/probe_log.dart';
 import 'probe/probe_screen.dart';
+import 'scheduling/card_scheduler.dart';
+import 'scheduling/daily_queue.dart';
+import 'session/review_recorder.dart';
 import 'ui/decks_screen.dart';
 import 'ui/session_screen.dart';
+import 'ui/settings_screen.dart';
 
 // `async` + `await` work as in Python's asyncio. main() waits for the audio
-// service and the database before drawing anything.
+// service, the database and the settings before drawing anything.
 Future<void> main() async {
   // Needed before any plugin is used ahead of runApp().
   WidgetsFlutterBinding.ensureInitialized();
@@ -30,26 +35,43 @@ Future<void> main() async {
     ),
   );
 
-  final library = DeckLibrary(
-    store: CardStore(await openAppDatabase()),
-    // The app's private folder: other apps can't see it, and Android deletes
-    // it when the app is uninstalled.
-    root: await getApplicationDocumentsDirectory(),
-  );
+  // Opening the database also upgrades it if this version of the app has
+  // new tables or columns (see database.dart).
+  final store = CardStore(await openAppDatabase());
+  final settings = await Settings.load(store);
 
-  runApp(VocabTrainerApp(handler: handler, library: library, log: ProbeLog()));
+  runApp(VocabTrainerApp(
+    handler: handler,
+    library: DeckLibrary(
+      store: store,
+      // The app's private folder: other apps can't see it, and Android
+      // deletes it when the app is uninstalled.
+      root: await getApplicationDocumentsDirectory(),
+    ),
+    settings: settings,
+    queues: DailyQueueBuilder(store: store, settings: settings),
+    reviews: ReviewService(store, CardScheduler()),
+    log: ProbeLog(),
+  ));
 }
 
+/// Creates every screen and hands each one only what it needs.
 class VocabTrainerApp extends StatelessWidget {
   const VocabTrainerApp({
     super.key,
     required this.handler,
     required this.library,
+    required this.settings,
+    required this.queues,
+    required this.reviews,
     required this.log,
   });
 
   final AppAudioHandler handler;
   final DeckLibrary library;
+  final Settings settings;
+  final DailyQueueBuilder queues;
+  final ReviewService reviews;
 
   /// The probe's log. Kept here so it survives leaving the probe screen.
   final ProbeLog log;
@@ -61,12 +83,16 @@ class VocabTrainerApp extends StatelessWidget {
       theme: ThemeData(colorScheme: .fromSeed(seedColor: Colors.deepPurple)),
       home: DecksScreen(
         library: library,
+        queues: queues,
         buildProbe: (_) => ProbeScreen(log: log, handler: handler),
-        buildSession: (deck, cards) => SessionScreen(
-          deck: deck,
+        buildSettings: (_) => SettingsScreen(settings: settings),
+        buildSession: (title, cards) => SessionScreen(
+          title: title,
           cards: cards,
           library: library,
           handler: handler,
+          settings: settings,
+          recorder: reviews,
         ),
       ),
     );

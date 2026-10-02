@@ -63,6 +63,7 @@ class VocabCard {
     required this.languageCode,
     required this.origin,
     required this.createdAt,
+    this.schedule,
   });
 
   factory VocabCard.fromRow(Map<String, Object?> row) => VocabCard(
@@ -75,6 +76,21 @@ class VocabCard {
         languageCode: row['language_code'] as String,
         origin: CardOrigin.fromDb(row['source'] as String),
         createdAt: DateTime.parse(row['created_at'] as String),
+        schedule: CardSchedule.fromRow(row),
+      );
+
+  /// The same card with a new schedule (after a review).
+  VocabCard withSchedule(CardSchedule schedule) => VocabCard(
+        id: id,
+        deckId: deckId,
+        promptAudioPath: promptAudioPath,
+        answerAudioPath: answerAudioPath,
+        promptText: promptText,
+        answerText: answerText,
+        languageCode: languageCode,
+        origin: origin,
+        createdAt: createdAt,
+        schedule: schedule,
       );
 
   final int id;
@@ -93,4 +109,67 @@ class VocabCard {
   final String languageCode;
   final CardOrigin origin;
   final DateTime createdAt;
+
+  /// When FSRS wants to see this card again, and the numbers it uses to
+  /// decide. Null for a new card that has never been graded.
+  final CardSchedule? schedule;
+
+  bool get isNew => schedule == null;
 }
+
+/// A card's FSRS scheduling state, stored in the `fsrs_*` columns of `cards`.
+/// The scheduling code converts it to and from the fsrs package's own Card.
+class CardSchedule {
+  CardSchedule({
+    required this.state,
+    required this.step,
+    required this.stability,
+    required this.difficulty,
+    required this.due,
+    required this.lastReview,
+  });
+
+  /// Null when the row has no schedule (a new card).
+  static CardSchedule? fromRow(Map<String, Object?> row) {
+    final due = row['fsrs_due'] as String?;
+    if (due == null) return null;
+    final lastReview = row['fsrs_last_review'] as String?;
+    return CardSchedule(
+      state: row['fsrs_state'] as int,
+      step: row['fsrs_step'] as int?,
+      // SQLite may hand back a whole number as an int, hence `num`.
+      stability: (row['fsrs_stability'] as num?)?.toDouble(),
+      difficulty: (row['fsrs_difficulty'] as num?)?.toDouble(),
+      due: DateTime.parse(due),
+      lastReview: lastReview == null ? null : DateTime.parse(lastReview),
+    );
+  }
+
+  /// FSRS's state number: 1 = learning, 2 = review, 3 = relearning.
+  final int state;
+
+  /// Which learning step the card is on (null once it's in review).
+  final int? step;
+  final double? stability;
+  final double? difficulty;
+  final DateTime due;
+  final DateTime? lastReview;
+
+  /// The values for the database's `fsrs_*` columns.
+  Map<String, Object?> toColumns() => {
+        'fsrs_state': state,
+        'fsrs_step': step,
+        'fsrs_stability': stability,
+        'fsrs_difficulty': difficulty,
+        'fsrs_due': toDbTime(due),
+        'fsrs_last_review': lastReview == null ? null : toDbTime(lastReview!),
+      };
+}
+
+/// Formats a time for the database: UTC, to the millisecond, e.g.
+/// `2026-10-01T12:00:00.000Z`. Always the same length, so times compare
+/// correctly as text in SQL (`fsrs_due <= ?`).
+String toDbTime(DateTime time) => DateTime.fromMillisecondsSinceEpoch(
+      time.millisecondsSinceEpoch,
+      isUtc: true,
+    ).toIso8601String();

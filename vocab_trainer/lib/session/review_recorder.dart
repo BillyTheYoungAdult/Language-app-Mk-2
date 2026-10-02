@@ -1,26 +1,40 @@
-// Where the session logs graded attempts. Behind an interface so the
-// controller's tests can check what was logged without a database.
+// Where the session sends each grade. Behind an interface so the
+// controller's tests can check what was graded without a database.
 
 import '../data/card_store.dart';
 import '../data/models.dart';
+import '../scheduling/card_scheduler.dart';
 import 'commands.dart';
 
 abstract class ReviewRecorder {
-  Future<void> record(VocabCard card, Grade grade, DateTime reviewedAt);
+  /// Records a grade and returns the card with its new schedule.
+  Future<VocabCard> record(VocabCard card, Grade grade, DateTime reviewedAt);
 }
 
-/// The real recorder: one row in the `reviews` table per grade.
-class StoreReviewRecorder implements ReviewRecorder {
-  StoreReviewRecorder(this._store);
+/// The real recorder: works out the card's next schedule with FSRS, then
+/// logs the review and saves the schedule in one transaction.
+class ReviewService implements ReviewRecorder {
+  ReviewService(this._store, this._scheduler);
 
   final CardStore _store;
+  final CardScheduler _scheduler;
 
   @override
-  Future<void> record(VocabCard card, Grade grade, DateTime reviewedAt) =>
-      _store.insertReview(
-        cardId: card.id,
-        rating: grade.rating.value,
-        reviewedAt: reviewedAt,
-        inputMethod: grade.via.name,
-      );
+  Future<VocabCard> record(
+      VocabCard card, Grade grade, DateTime reviewedAt) async {
+    final schedule = _scheduler.review(
+      cardId: card.id,
+      current: card.schedule,
+      rating: grade.rating,
+      at: reviewedAt,
+    );
+    await _store.recordReview(
+      cardId: card.id,
+      rating: grade.rating.value,
+      reviewedAt: reviewedAt,
+      inputMethod: grade.via.name,
+      schedule: schedule,
+    );
+    return card.withSchedule(schedule);
+  }
 }

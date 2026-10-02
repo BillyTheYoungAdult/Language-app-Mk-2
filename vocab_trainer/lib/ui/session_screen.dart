@@ -12,25 +12,34 @@ import 'package:volume_controller/volume_controller.dart';
 import '../audio/app_audio_handler.dart';
 import '../data/deck_library.dart';
 import '../data/models.dart';
+import '../data/settings.dart';
 import '../session/command_sources.dart';
 import '../session/commands.dart';
 import '../session/review_recorder.dart';
 import '../session/session_audio.dart';
 import '../session/session_controller.dart';
+import '../session/session_queue.dart';
 
 class SessionScreen extends StatefulWidget {
   const SessionScreen({
     super.key,
-    required this.deck,
+    required this.title,
     required this.cards,
     required this.library,
     required this.handler,
+    required this.settings,
+    required this.recorder,
   });
 
-  final Deck deck;
+  /// The deck's name, or "All decks".
+  final String title;
+
+  /// Today's queue, built before the session starts.
   final List<VocabCard> cards;
   final DeckLibrary library;
   final AppAudioHandler handler;
+  final Settings settings;
+  final ReviewRecorder recorder;
 
   @override
   State<SessionScreen> createState() => _SessionScreenState();
@@ -40,7 +49,7 @@ class _SessionScreenState extends State<SessionScreen> {
   final _screenSource = ScreenCommandSource();
   late final SessionController _controller;
   late final StreamSubscription<Command> _commands;
-  int? _shownCardIndex;
+  int? _shownCardNumber;
 
   /// The phone's media volume (0 to 1), for the slider. Null until read.
   double? _volume;
@@ -53,17 +62,20 @@ class _SessionScreenState extends State<SessionScreen> {
     // Claim the media session so headphone buttons come to us and the
     // session survives the screen locking. Volume keys are captured, because
     // volume up/down are the grade buttons; the slider below sets loudness.
-    handler.activate(title: widget.deck.name, captureVolumeKeys: true);
+    handler.activate(title: widget.title, captureVolumeKeys: true);
     VolumeController.instance.showSystemUI = false;
     VolumeController.instance.getVolume().then((volume) {
       if (mounted) setState(() => _volume = volume);
     });
 
+    final settings = widget.settings;
     _controller = SessionController(
-      cards: widget.cards,
+      queue: SessionQueue(widget.cards),
       audio: HandlerSessionAudio(handler),
-      recorder: StoreReviewRecorder(widget.library.store),
+      recorder: widget.recorder,
       resolvePath: (relative) => widget.library.audioFile(relative).path,
+      countdownSeconds: settings.countdownSeconds,
+      autoPlay: settings.autoPlay,
     );
     _controller.addListener(_updateLockScreen);
 
@@ -98,22 +110,24 @@ class _SessionScreenState extends State<SessionScreen> {
   /// Shows the current card in the notification and on the lock screen.
   /// Only updates when the card changes, not on every countdown tick.
   void _updateLockScreen() {
-    final finished = _controller.phase == SessionPhase.finished;
-    final index = finished ? -1 : _controller.cardIndex;
-    if (index == _shownCardIndex) return;
-    _shownCardIndex = index;
+    final c = _controller;
+    final finished = c.phase == SessionPhase.finished;
+    final number = finished ? -1 : c.cardsPlayed;
+    if (number == _shownCardNumber) return;
+    _shownCardNumber = number;
     widget.handler.setNowPlaying(
-      title: widget.deck.name,
-      subtitle: finished
-          ? 'Session finished'
-          : 'Card ${index + 1} of ${_controller.cardCount}',
+      title: widget.title,
+      subtitle: finished ? 'Session finished' : _progress(c),
     );
   }
+
+  static String _progress(SessionController c) =>
+      'Card ${c.cardsPlayed} · ${c.remaining} left';
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.deck.name)),
+      appBar: AppBar(title: Text(widget.title)),
       body: ListenableBuilder(
         listenable: _controller,
         builder: (context, _) => _controller.phase == SessionPhase.finished
@@ -137,8 +151,7 @@ class _SessionScreenState extends State<SessionScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Card ${c.cardIndex + 1} of ${c.cardCount}',
-              style: theme.textTheme.labelLarge),
+          Text(_progress(c), style: theme.textTheme.labelLarge),
           const SizedBox(height: 16),
           Text(
             _phaseLabel(phase, c.countdownRemaining),

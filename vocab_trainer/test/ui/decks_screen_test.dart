@@ -9,6 +9,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:vocab_trainer/data/card_store.dart';
 import 'package:vocab_trainer/data/database.dart';
 import 'package:vocab_trainer/data/deck_library.dart';
+import 'package:vocab_trainer/data/settings.dart';
+import 'package:vocab_trainer/scheduling/daily_queue.dart';
 import 'package:vocab_trainer/ui/decks_screen.dart';
 
 void main() {
@@ -18,13 +20,14 @@ void main() {
       (tester) async {
     // Real files and a real database need real time, so the setup runs
     // outside the test's fake clock.
-    final (temp, db) = await tester.runAsync(() async {
+    final (temp, db, settings) = await tester.runAsync(() async {
       final temp = await Directory.systemTemp.createTemp('decks_screen_test');
       final db = await openAppDatabase(
           factory: databaseFactoryFfi, path: p.join(temp.path, 'test.db'));
-      return (temp, db);
-    }) as (Directory, Database);
-    final library = DeckLibrary(store: CardStore(db), root: temp);
+      return (temp, db, await Settings.load(CardStore(db)));
+    }) as (Directory, Database, Settings);
+    final store = CardStore(db);
+    final library = DeckLibrary(store: store, root: temp);
 
     Future<void> settle() async {
       for (var i = 0; i < 5; i++) {
@@ -37,7 +40,9 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: DecksScreen(
         library: library,
+        queues: DailyQueueBuilder(store: store, settings: settings),
         buildProbe: (_) => const Text(''),
+        buildSettings: (_) => const Text(''),
         buildSession: (_, _) => const Text(''),
       ),
     ));
