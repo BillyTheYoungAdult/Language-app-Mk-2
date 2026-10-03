@@ -276,6 +276,10 @@ void main() {
     expect(settings.continuousReview, isFalse); // Off by default.
     await settings.setContinuousReview(true);
     await settings.setHomeLanguage('de');
+    expect(settings.customLanguages, isEmpty);
+    await settings.addCustomLanguage('gd', 'Gaelic');
+    await settings.addCustomLanguage('qaa', 'Klingon');
+    await settings.addCustomLanguage('gd', 'Scottish Gaelic'); // Renamed.
 
     final reloaded = await Settings.load(store);
 
@@ -286,6 +290,14 @@ void main() {
     expect(reloaded.reviewOrder, ReviewOrder.hardestFirst);
     expect(reloaded.continuousReview, isTrue);
     expect(reloaded.homeLanguage, 'de');
+    expect(reloaded.customLanguages,
+        {'gd': 'Scottish Gaelic', 'qaa': 'Klingon'});
+  });
+
+  test('unreadable custom languages are ignored rather than crashing',
+      () async {
+    await store.setSetting('custom_languages', 'not json');
+    expect((await Settings.load(store)).customLanguages, isEmpty);
   });
 
   test('button settings are saved; the intro shows before sessions 1 and 2',

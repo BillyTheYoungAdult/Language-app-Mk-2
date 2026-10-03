@@ -5,24 +5,31 @@
 
 import 'package:flutter/material.dart';
 
-import '../data/languages.dart';
 import '../scheduling/workload.dart';
 import 'workload_warning.dart';
 
 class ForecastScreen extends StatelessWidget {
-  const ForecastScreen({super.key, required this.guard, required this.language});
+  const ForecastScreen({
+    super.key,
+    required this.guard,
+    required this.language,
+    required this.name,
+  });
 
   final WorkloadGuard guard;
 
   /// The base language to chart (the home screen's), e.g. `fr`.
   final String language;
 
+  /// Its display name, e.g. "French".
+  final String name;
+
   static const _days = 7;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('Week ahead · ${languageName(language)}')),
+      appBar: AppBar(title: Text('Week ahead · $name')),
       body: FutureBuilder<WorkloadForecast>(
         future: guard.forecast(language: language, days: _days),
         builder: (context, snapshot) {
@@ -34,7 +41,7 @@ class ForecastScreen extends StatelessWidget {
             perDay: forecast.perDay,
             threshold: guard.threshold,
             now: guard.now(),
-            languageName: languageName(language),
+            languageName: name,
           );
         },
       ),

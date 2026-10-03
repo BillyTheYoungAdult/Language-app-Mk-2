@@ -49,6 +49,7 @@ class DecksScreen extends StatefulWidget {
 class _HomeData {
   _HomeData({
     required this.languages,
+    required this.names,
     required this.language,
     required this.decks,
     required this.perDeck,
@@ -58,6 +59,10 @@ class _HomeData {
   /// Base languages you have decks for, with how many decks each
   /// ({`fr`: 2, `es`: 1}).
   final Map<String, int> languages;
+
+  /// Each of those languages' display name ({`fr`: French}), custom ones
+  /// included.
+  final Map<String, String> names;
 
   /// The language being shown (null when there are no decks).
   final String? language;
@@ -89,10 +94,14 @@ class _DecksScreenState extends State<DecksScreen> {
       final base = baseLanguage(deck.languageCode);
       languages[base] = (languages[base] ?? 0) + 1;
     }
+    final names = {
+      for (final base in languages.keys)
+        base: languageName(base, settings.customLanguages),
+    };
     // Show the language chosen last time, if it still has decks; otherwise
     // the first alphabetically.
     final sorted = languages.keys.toList()
-      ..sort((a, b) => languageName(a).compareTo(languageName(b)));
+      ..sort((a, b) => names[a]!.compareTo(names[b]!));
     var language = settings.homeLanguage;
     if (!languages.containsKey(language)) {
       language = sorted.firstOrNull;
@@ -105,6 +114,7 @@ class _DecksScreenState extends State<DecksScreen> {
     ];
     return _HomeData(
       languages: {for (final l in sorted) l: languages[l]!},
+      names: names,
       language: language,
       decks: decks,
       perDeck: {
@@ -163,6 +173,7 @@ class _DecksScreenState extends State<DecksScreen> {
               ? const Text('Decks')
               : _LanguageSwitcher(
                   languages: snapshot.data!.languages,
+                  names: snapshot.data!.names,
                   current: snapshot.data!.language!,
                   onSelected: _switchLanguage,
                 ),
@@ -173,10 +184,13 @@ class _DecksScreenState extends State<DecksScreen> {
                 if (snapshot.data?.language case final language?)
                   PopupMenuItem(
                     child: const Text('Week ahead'),
-                    onTap: () => _open((_) => ForecastScreen(
-                          guard: widget.guard,
-                          language: language,
-                        )),
+                    onTap: () => _open(
+                      (_) => ForecastScreen(
+                        guard: widget.guard,
+                        language: language,
+                        name: snapshot.data!.names[language]!,
+                      ),
+                    ),
                   ),
                 PopupMenuItem(
                   child: const Text('Settings'),
@@ -192,7 +206,12 @@ class _DecksScreenState extends State<DecksScreen> {
         ),
         body: _buildBody(snapshot),
         floatingActionButton: FloatingActionButton.extended(
-          onPressed: () => _open((_) => ImportScreen(library: widget.library)),
+          onPressed: () => _open(
+            (_) => ImportScreen(
+              library: widget.library,
+              settings: widget.settings,
+            ),
+          ),
           icon: const Icon(Icons.folder_open),
           label: const Text('Import'),
         ),
@@ -229,7 +248,7 @@ class _DecksScreenState extends State<DecksScreen> {
                 : () => _start(
                     SessionPlan.review(
                       language: language,
-                      title: languageName(language),
+                      title: data.names[language]!,
                     ),
                   ),
           ),
@@ -249,12 +268,13 @@ class _DecksScreenState extends State<DecksScreen> {
                 buildSession: widget.buildSession,
               ),
             ),
-            onLearn: () =>
-                _start(SessionPlan.learn(
-                  deckId: deck.id,
-                  language: baseLanguage(deck.languageCode),
-                  title: deck.name,
-                )),
+            onLearn: () => _start(
+              SessionPlan.learn(
+                deckId: deck.id,
+                language: baseLanguage(deck.languageCode),
+                title: deck.name,
+              ),
+            ),
           ),
       ],
     );
@@ -266,12 +286,16 @@ class _DecksScreenState extends State<DecksScreen> {
 class _LanguageSwitcher extends StatelessWidget {
   const _LanguageSwitcher({
     required this.languages,
+    required this.names,
     required this.current,
     required this.onSelected,
   });
 
   /// {base language: number of decks}.
   final Map<String, int> languages;
+
+  /// {base language: display name}.
+  final Map<String, String> names;
   final String current;
   final ValueChanged<String> onSelected;
 
@@ -285,17 +309,14 @@ class _LanguageSwitcher extends StatelessWidget {
           PopupMenuItem(
             value: language,
             child: Text(
-              '${languageName(language)} · '
+              '${names[language]} · '
               '$decks deck${decks == 1 ? '' : 's'}',
             ),
           ),
       ],
       child: Row(
         mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(languageName(current)),
-          const Icon(Icons.arrow_drop_down),
-        ],
+        children: [Text(names[current]!), const Icon(Icons.arrow_drop_down)],
       ),
     );
   }
@@ -319,10 +340,14 @@ class _DeckTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final (due, toLearn) = counts;
     final cards = '${deck.cardCount} card${deck.cardCount == 1 ? '' : 's'}';
+    // The code shows the region (fr-CA); a made-up one (qaa) means nothing.
+    final code = isMadeUpCode(deck.languageCode)
+        ? ''
+        : '${deck.languageCode} · ';
     return ListTile(
       title: Text(deck.name),
       subtitle: Text(
-        '${deck.languageCode} · $cards · $due due'
+        '$code$cards · $due due'
         '${deck.inReviewAll ? '' : ' · not in Review'}',
       ),
       onTap: onOpen,

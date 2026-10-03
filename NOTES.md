@@ -496,6 +496,7 @@ media session ─► AppAudioHandler.inputs ─► PressDetector ─► ButtonPr
 |---|---|---|
 | **One language at a time** | Home screen title ("French ▾") | Lists the languages you have decks for, grouped by base language (`fr`, `fr-FR`, `fr-CA` are all French). The home screen and its Review show only that language. Your choice is remembered. |
 | **Language picker** | Import screen | A box with a filtered list of about 45 common languages ("French (fr-FR)"). You can also type any code. Choosing a folder fills in a guess from its name: "French basics" → French, "Vocabulario español" → Spanish, "日本語" → Japanese. |
+| **Custom…** | Bottom of the language list | Always shown, even while filtering. It asks for a name and, optionally, a code. The language is remembered (setting `custom_languages`), so it's listed next time, named on the home screen, and guessed from deck names. With no code it gets a made-up one: qaa, qab… (the qaa–qtz range is reserved for private use, so it never clashes with a real language; it isn't shown). A name or code already in the list (e.g. "German") picks the listed language instead of making a second one. |
 | **Include in Review** | Deck screen switch | Off: the deck is left out of the home screen's Review and of the workload warning, but you can still review it from its own screen. |
 | **Review order** | Settings | Most overdue first (default), shuffled, or hardest first (FSRS's difficulty number). |
 | **Continuous review** | Settings, or the offer | Review plays everything due in one go. A pop-up offers it on your 3rd home-screen Review in a row. |
@@ -510,7 +511,7 @@ media session ─► AppAudioHandler.inputs ─► PressDetector ─► ButtonPr
 
 | File | What it does |
 |---|---|
-| `lib/data/languages.dart` | The language list, display names (`languageName`), base language (`baseLanguage`) and the guess (`suggestLanguage`). |
+| `lib/data/languages.dart` | The language list, display names (`languageName`), base language (`baseLanguage`), the guess (`suggestLanguage`), and what Custom… turns into (`customLanguage`). |
 | `lib/data/card_store.dart` | Due-card queries by deck or by language (only included decks), in the chosen order; review history; the Include in Review switch. |
 | `lib/data/settings.dart` | Review order, continuous review, the home-screen language, and the in-memory "Reviews in a row" counter. |
 | `lib/scheduling/study_queues.dart` | `SessionPlan` now carries a language; continuous mode takes everything due. |
@@ -524,3 +525,6 @@ media session ─► AppAudioHandler.inputs ─► PressDetector ─► ButtonPr
 - **Unicode-aware regular expressions:** `RegExp(r'[^\p{L}]+', unicode: true)` splits text on anything that isn't a letter in *any* alphabet, so "español" stays one word. In Python you'd use the `regex` module for `\p{L}`.
 - **`if (x case final y?)`:** pattern matching inside an `if`. It means "if x isn't null, call it y". It's used to show "Week ahead" in the menu only when there's a language to chart.
 - **Animation hooks:** each chart bar and history strip is its own small widget, so they can later become animated widgets without changing anything around them.
+- **A stand-in value (Custom…):** the language list holds `LanguageOption`s, so "Custom…" is one too, a fake one. `identical(option, _custom)` asks "is this that exact object?" (Python's `is`), so picking it opens the Custom box instead of choosing a language.
+- **`late final`:** the Custom box's name field is created the first time it's used, when `widget` (and so the typed text) is available. Like `functools.cached_property` in Python.
+- **Settings as JSON:** custom languages are saved as one setting, `{"qaa": "Klingon"}`, with `jsonEncode`/`jsonDecode` (Python's `json.dumps`/`json.loads`). If it's ever unreadable, the app ignores it rather than refusing to open.

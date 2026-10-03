@@ -4,6 +4,8 @@
 // app. Changing a setting saves it and notifies listeners, so the settings
 // screen redraws.
 
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 import '../controls/button_mapping.dart';
@@ -34,6 +36,7 @@ class Settings extends ChangeNotifier {
   static const _reviewOrderKey = 'review_order';
   static const _continuousKey = 'continuous_review';
   static const _homeLanguageKey = 'home_language';
+  static const _customLanguagesKey = 'custom_languages';
 
   static const defaultThreshold = debugLowWarningThreshold ? 5 : 50;
 
@@ -48,19 +51,37 @@ class Settings extends ChangeNotifier {
     s._workloadWarning = (await store.getSetting(_warningOnKey)) != 'false';
     s._warningThreshold = await readInt(_thresholdKey) ?? defaultThreshold;
     s._gradeAnytime = (await store.getSetting(_gradeAnytimeKey)) == 'true';
-    s._buttonMapping = ButtonMapping.decode(await store.getSetting(_buttonsKey));
+    s._buttonMapping = ButtonMapping.decode(
+      await store.getSetting(_buttonsKey),
+    );
     s._onScreenOnly = (await store.getSetting(_onScreenOnlyKey)) == 'true';
     s._sessionsStarted = await readInt(_sessionsStartedKey) ?? 0;
     s._buttonsIntroDone =
         (await store.getSetting(_buttonsIntroDoneKey)) == 'true';
     final order = await store.getSetting(_reviewOrderKey);
-    s._reviewOrder = ReviewOrder.values
-            .where((o) => o.name == order)
-            .firstOrNull ??
+    s._reviewOrder =
+        ReviewOrder.values.where((o) => o.name == order).firstOrNull ??
         ReviewOrder.mostOverdue;
     s._continuousReview = (await store.getSetting(_continuousKey)) == 'true';
     s._homeLanguage = await store.getSetting(_homeLanguageKey);
+    s._customLanguages = _decodeLanguages(
+      await store.getSetting(_customLanguagesKey),
+    );
     return s;
+  }
+
+  /// {code: name} from JSON such as {"gd": "Scottish Gaelic"}. Anything
+  /// unreadable counts as none, rather than stopping the app from opening.
+  static Map<String, String> _decodeLanguages(String? json) {
+    if (json == null) return const {};
+    try {
+      return Map.unmodifiable({
+        for (final MapEntry(:key, :value) in (jsonDecode(json) as Map).entries)
+          key as String: value as String,
+      });
+    } catch (_) {
+      return const {};
+    }
   }
 
   bool _autoPlay = true;
@@ -76,6 +97,7 @@ class Settings extends ChangeNotifier {
   ReviewOrder _reviewOrder = ReviewOrder.mostOverdue;
   bool _continuousReview = false;
   String? _homeLanguage;
+  Map<String, String> _customLanguages = const {};
 
   // Not saved: they only last until the app is closed.
   int _reviewAllInARow = 0;
@@ -127,6 +149,10 @@ class Settings extends ChangeNotifier {
   /// one is chosen.
   String? get homeLanguage => _homeLanguage;
 
+  /// Languages added with "Custom…" when importing, {code: name}, e.g.
+  /// {gd: Scottish Gaelic, qaa: Klingon} (qaa is a made-up code).
+  Map<String, String> get customLanguages => _customLanguages;
+
   /// Counts "Review" sessions (the home screen's, over a whole language)
   /// started in a row, for the continuous-mode offer. Any other kind of
   /// session resets it. Returns true when it's time to offer continuous
@@ -170,7 +196,10 @@ class Settings extends ChangeNotifier {
 
   /// Called each time a session starts from Review or Learn.
   Future<void> recordSessionStart() => _save(
-      _sessionsStartedKey, _sessionsStarted + 1, () => _sessionsStarted++);
+    _sessionsStartedKey,
+    _sessionsStarted + 1,
+    () => _sessionsStarted++,
+  );
 
   /// Called when the intro has done its job (Customise buttons was opened).
   Future<void> markButtonsIntroDone() =>
@@ -184,6 +213,20 @@ class Settings extends ChangeNotifier {
 
   Future<void> setHomeLanguage(String value) =>
       _save(_homeLanguageKey, value, () => _homeLanguage = value);
+
+  /// Remembers a language added with "Custom…" (or renames it, if the code
+  /// is already there).
+  Future<void> addCustomLanguage(String code, String name) {
+    final updated = Map<String, String>.unmodifiable({
+      ..._customLanguages,
+      code: name,
+    });
+    return _save(
+      _customLanguagesKey,
+      jsonEncode(updated),
+      () => _customLanguages = updated,
+    );
+  }
 
   /// Applies a change, redraws listeners, and saves it.
   Future<void> _save(String key, Object value, void Function() apply) async {

@@ -5,15 +5,23 @@ import 'package:flutter/material.dart';
 
 import '../data/deck_library.dart';
 import '../data/languages.dart';
+import '../data/settings.dart';
 import '../import/card_source.dart';
 import '../import/folder_card_source.dart';
 import '../import/saf_folder.dart';
 import '../support/developer_report.dart';
 
 class ImportScreen extends StatefulWidget {
-  const ImportScreen({super.key, required this.library});
+  const ImportScreen({
+    super.key,
+    required this.library,
+    required this.settings,
+  });
 
   final DeckLibrary library;
+
+  /// Where languages added with "Custom…" are remembered.
+  final Settings settings;
 
   @override
   State<ImportScreen> createState() => _ImportScreenState();
@@ -30,19 +38,35 @@ class _ImportScreenState extends State<ImportScreen> {
   String? _error;
   ImportResult? _result;
 
-  /// Loose check for a BCP-47 code such as fr, fr-FR or zh-Hant-TW.
-  static final _languagePattern =
-      RegExp(r'^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$');
+  /// The last thing typed into the language box that isn't from the list
+  /// ("Klingon"), to start the Custom box with.
+  String _typed = '';
+
+  /// The "Custom…" entry at the bottom of the list. Its value is a stand-in
+  /// object; choosing it opens the Custom box instead of picking a language.
+  static const _custom = LanguageOption('', 'Custom…');
+
+  /// Languages added with "Custom…" before.
+  List<LanguageOption> get _customOptions => [
+    for (final MapEntry(key: code, value: name)
+        in widget.settings.customLanguages.entries)
+      LanguageOption(code, name),
+  ];
+
+  /// The list: the common languages and your custom ones, by name.
+  List<LanguageOption> get _options =>
+      [...commonLanguages, ..._customOptions]
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
   /// The language code from the picker's text: an entry from the list
   /// ("French (fr-FR)" → fr-FR), or a code typed in by hand. Null if it's
   /// neither.
   String? get _languageCode {
     final text = _language.text.trim();
-    for (final option in commonLanguages) {
+    for (final option in _options) {
       if (option.label == text) return option.code;
     }
-    return _languagePattern.hasMatch(text) ? text : null;
+    return isLanguageCode(text) ? text : null;
   }
 
   bool get _canImport =>
@@ -54,18 +78,24 @@ class _ImportScreenState extends State<ImportScreen> {
   @override
   void initState() {
     super.initState();
-    // Redraw whenever the language text changes (typed or picked), so the
-    // Import button enables and disables as it should.
-    _language.addListener(_redraw);
+    _language.addListener(_languageChanged);
   }
 
-  void _redraw() => setState(() {});
+  /// Runs whenever the language text changes (typed or picked).
+  void _languageChanged() {
+    final text = _language.text.trim();
+    if (text != _custom.name && !_options.any((o) => o.label == text)) {
+      _typed = text;
+    }
+    // Redraw, so the Import button enables and disables as it should.
+    setState(() {});
+  }
 
   @override
   void dispose() {
     _name.dispose();
     _language
-      ..removeListener(_redraw)
+      ..removeListener(_languageChanged)
       ..dispose();
     super.dispose();
   }
@@ -80,10 +110,34 @@ class _ImportScreenState extends State<ImportScreen> {
       // Guess the language from the folder's name ("French basics" →
       // French), unless one's already been chosen.
       if (_language.text.trim().isEmpty) {
-        final guess = suggestLanguage(folder.name);
+        final guess = suggestLanguage(folder.name, _customOptions);
         if (guess != null) _language.text = guess.label;
       }
     });
+  }
+
+  /// Something was picked from the language list. Only "Custom…" needs
+  /// anything doing: ask for the language, remember it, and fill it in.
+  Future<void> _picked(LanguageOption? option) async {
+    if (!identical(option, _custom)) return;
+    final added = await showDialog<LanguageOption>(
+      context: context,
+      builder: (_) => _CustomLanguageDialog(
+        initialName: _typed,
+        custom: widget.settings.customLanguages,
+      ),
+    );
+    if (!mounted) return;
+    if (added == null) {
+      _language.clear(); // Cancelled: don't leave "Custom…" in the box.
+      return;
+    }
+    // A name like "German" turns into the listed German, which needs no
+    // remembering.
+    if (!commonLanguages.contains(added)) {
+      await widget.settings.addCustomLanguage(added.code, added.name);
+    }
+    _language.text = added.label;
   }
 
   Future<void> _import() async {
@@ -137,11 +191,12 @@ class _ImportScreenState extends State<ImportScreen> {
         title: const Text('Some audio can\'t be played'),
         content: SingleChildScrollView(
           child: Text(
-              'The app can\'t play ${files.length == 1 ? 'this file' : 'these files'}. '
-              'The format may not be supported yet, or the file may be '
-              'damaged:\n\n$list\n\n'
-              'Would you like to tell the developer, so the format can be '
-              'added? The other cards will still be imported.'),
+            'The app can\'t play ${files.length == 1 ? 'this file' : 'these files'}. '
+            'The format may not be supported yet, or the file may be '
+            'damaged:\n\n$list\n\n'
+            'Would you like to tell the developer, so the format can be '
+            'added? The other cards will still be imported.',
+          ),
         ),
         actionsOverflowDirection: VerticalDirection.down,
         actions: [
@@ -159,8 +214,11 @@ class _ImportScreenState extends State<ImportScreen> {
     if (tellDeveloper != true) return false;
     final opened = await emailUnsupportedAudioReport(files);
     if (!opened && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('No email app found, so the message wasn\'t sent.')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No email app found, so the message wasn\'t sent.'),
+        ),
+      );
     }
     return true;
   }
@@ -197,18 +255,28 @@ class _ImportScreenState extends State<ImportScreen> {
         ),
         const SizedBox(height: 12),
         // A text box with a filtered list underneath: type "fre" and French
-        // appears; or type any code (e.g. "gd-GB") that isn't listed.
+        // appears. "Custom…" at the bottom is for anything not listed.
         DropdownMenu<LanguageOption>(
           controller: _language,
           label: const Text('Language'),
-          helperText: 'Pick from the list, or type a code such as fr-FR',
+          helperText: 'Not listed? Choose Custom… at the bottom',
           expandedInsets: EdgeInsets.zero, // Full width.
           enableFilter: true,
+          // Filter as usual, but always keep "Custom…": typing "Klingon"
+          // leaves just that entry.
+          filterCallback: (entries, filter) => [
+            for (final entry in entries)
+              if (identical(entry.value, _custom) ||
+                  entry.label.toLowerCase().contains(filter.toLowerCase()))
+                entry,
+          ],
           requestFocusOnTap: true,
           menuHeight: 300,
+          onSelected: _picked,
           dropdownMenuEntries: [
-            for (final option in commonLanguages)
+            for (final option in _options)
               DropdownMenuEntry(value: option, label: option.label),
+            DropdownMenuEntry(value: _custom, label: _custom.name),
           ],
         ),
         const SizedBox(height: 16),
@@ -241,7 +309,7 @@ class _ImportScreenState extends State<ImportScreen> {
           imported == 0
               ? 'Nothing was imported.'
               : 'Imported $imported card${imported == 1 ? '' : 's'} into '
-                  '"${_name.text.trim()}".',
+                    '"${_name.text.trim()}".',
           style: Theme.of(context).textTheme.titleMedium,
         ),
         if (result.problems.isNotEmpty) ...[
@@ -254,6 +322,94 @@ class _ImportScreenState extends State<ImportScreen> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Done'),
         ),
+      ],
+    );
+  }
+}
+
+/// The box "Custom…" opens: the language's name, and its code if known.
+/// Closes with the language (see `customLanguage` in languages.dart), or
+/// with nothing if cancelled.
+class _CustomLanguageDialog extends StatefulWidget {
+  const _CustomLanguageDialog({
+    required this.initialName,
+    required this.custom,
+  });
+
+  /// What was typed in the language box, if anything.
+  final String initialName;
+
+  /// Custom languages added before, {code: name}.
+  final Map<String, String> custom;
+
+  @override
+  State<_CustomLanguageDialog> createState() => _CustomLanguageDialogState();
+}
+
+class _CustomLanguageDialogState extends State<_CustomLanguageDialog> {
+  // `late`: made the first time it's used (in build), by which point
+  // `widget` is available. Like functools.cached_property in Python.
+  late final _name = TextEditingController(text: widget.initialName);
+  final _code = TextEditingController();
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _code.dispose();
+    super.dispose();
+  }
+
+  bool get _codeOk =>
+      _code.text.trim().isEmpty || isLanguageCode(_code.text.trim());
+
+  bool get _canAdd => _name.text.trim().isNotEmpty && _codeOk;
+
+  void _add() => Navigator.of(context).pop(
+    customLanguage(name: _name.text, code: _code.text, custom: widget.custom),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Custom language'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _name,
+            autofocus: true,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Name',
+              hintText: 'e.g. Scottish Gaelic',
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _code,
+            decoration: InputDecoration(
+              labelText: 'Code (optional)',
+              hintText: 'e.g. gd',
+              helperText:
+                  'Leave blank if you\'re not sure. A code will '
+                  'help future speech features.',
+              helperMaxLines: 3,
+              errorText: _codeOk ? null : 'Codes look like gd or gd-GB',
+            ),
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) {
+              if (_canAdd) _add();
+            },
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(onPressed: _canAdd ? _add : null, child: const Text('Add')),
       ],
     );
   }
