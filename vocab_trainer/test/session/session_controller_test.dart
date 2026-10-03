@@ -47,6 +47,9 @@ const wrong = Grade(Rating.again, InputMethod.button);
 /// clip just finished" with [finish].
 class FakeAudio implements SessionAudio {
   final calls = <String>[];
+
+  /// Paths that fail to play, like an unsupported or damaged file.
+  final broken = <String>{};
   // sync: true delivers events immediately, so tests don't need to wait.
   final _finished = StreamController<void>.broadcast(sync: true);
 
@@ -56,7 +59,10 @@ class FakeAudio implements SessionAudio {
   Stream<void> get finished => _finished.stream;
 
   @override
-  Future<void> play(String path) async => calls.add('play $path');
+  Future<void> play(String path) async {
+    calls.add('play $path');
+    if (broken.contains(path)) throw Exception('Cannot play $path');
+  }
 
   @override
   Future<void> pause() async => calls.add('pause');
@@ -392,6 +398,41 @@ void main() {
     audio.finish();
 
     expect(c.phase, SessionPhase.yourTurn);
+  });
+
+  group('audio that can\'t be played', () {
+    test('a broken prompt skips the card without grading it', () async {
+      audio.broken.add('p1');
+      final c = make();
+
+      await c.start();
+
+      expect(c.currentCard!.id, 2);
+      expect(c.phase, SessionPhase.promptPlaying);
+      expect(c.skippedCount, 1);
+      expect(recorder.reviews, isEmpty);
+    });
+
+    test('a broken answer skips the card too', () async {
+      audio.broken.add('a1');
+      final c = await atYourTurn();
+
+      await c.handle(const PlayPause()); // Plays the (broken) answer.
+
+      expect(c.currentCard!.id, 2);
+      expect(c.skippedCount, 1);
+      expect(c.canGrade, isFalse); // The next card's answer isn't heard yet.
+    });
+
+    test('if every card is broken, the session just finishes', () async {
+      audio.broken.addAll(['p1', 'p2']);
+      final c = make();
+
+      await c.start();
+
+      expect(c.phase, SessionPhase.finished);
+      expect(c.skippedCount, 2);
+    });
   });
 
   test('an empty queue finishes straight away', () async {

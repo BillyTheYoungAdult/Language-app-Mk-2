@@ -10,9 +10,16 @@ import 'package:vocab_trainer/data/card_store.dart';
 import 'package:vocab_trainer/data/database.dart';
 import 'package:vocab_trainer/data/deck_library.dart';
 import 'package:vocab_trainer/data/settings.dart';
+import 'package:vocab_trainer/import/audio_check.dart';
 import 'package:vocab_trainer/scheduling/study_queues.dart';
 import 'package:vocab_trainer/ui/decks_screen.dart';
 import 'package:vocab_trainer/ui/workload_warning.dart';
+
+/// This test doesn't import audio, so every file counts as playable.
+class _AllPlayable implements AudioChecker {
+  @override
+  Future<Set<String>> unplayable(List<String> paths) async => {};
+}
 
 void main() {
   setUpAll(sqfliteFfiInit);
@@ -28,7 +35,8 @@ void main() {
       return (temp, db, await Settings.load(CardStore(db)));
     }) as (Directory, Database, Settings);
     final store = CardStore(db);
-    final library = DeckLibrary(store: store, root: temp);
+    final library = DeckLibrary(
+        store: store, root: temp, audioChecker: _AllPlayable());
 
     Future<void> settle() async {
       for (var i = 0; i < 5; i++) {

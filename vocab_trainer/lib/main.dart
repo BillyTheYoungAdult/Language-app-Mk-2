@@ -10,6 +10,7 @@ import 'data/card_store.dart';
 import 'data/database.dart';
 import 'data/deck_library.dart';
 import 'data/settings.dart';
+import 'import/audio_check.dart';
 import 'probe/probe_log.dart';
 import 'probe/probe_screen.dart';
 import 'scheduling/card_scheduler.dart';
@@ -49,6 +50,7 @@ Future<void> main() async {
       // The app's private folder: other apps can't see it, and Android
       // deletes it when the app is uninstalled.
       root: await getApplicationDocumentsDirectory(),
+      audioChecker: PlayerAudioChecker(),
     ),
     settings: settings,
     queues: StudyQueues(store: store, settings: settings),

@@ -7,6 +7,7 @@ import '../data/deck_library.dart';
 import '../import/card_source.dart';
 import '../import/folder_card_source.dart';
 import '../import/saf_folder.dart';
+import '../support/developer_report.dart';
 
 class ImportScreen extends StatefulWidget {
   const ImportScreen({super.key, required this.library});
@@ -61,12 +62,25 @@ class _ImportScreenState extends State<ImportScreen> {
       _error = null;
     });
     try {
-      final result = await widget.library.importDeck(
+      // Step 1: copy the audio in and check it all plays. Nothing is saved
+      // as a deck yet.
+      final prepared = await widget.library.prepareImport(
         name: _name.text.trim(),
         languageCode: _language.text.trim(),
         source: FolderCardSource(_folder!),
       );
-      setState(() => _result = result);
+      if (!mounted) return;
+      if (prepared.unplayableFiles.isNotEmpty &&
+          !await _askAboutUnplayable(prepared.unplayableFiles)) {
+        await prepared.discard();
+        if (mounted) {
+          setState(() => _error = 'Import cancelled. Nothing was imported.');
+        }
+        return;
+      }
+      // Step 2: save the deck (skipping cards with unplayable audio).
+      final result = await prepared.commit();
+      if (mounted) setState(() => _result = result);
     } on ImportException catch (e) {
       setState(() => _error = e.message);
     } catch (e) {
@@ -75,6 +89,50 @@ class _ImportScreenState extends State<ImportScreen> {
       // `mounted` is false if the user left the screen while importing.
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Some audio can't be played: offer to tell the developer (then import
+  /// the rest) or cancel. Returns true to go ahead with the import.
+  Future<bool> _askAboutUnplayable(List<String> files) async {
+    // On a small screen, list a few and summarise the rest.
+    const shown = 6;
+    final list = [
+      for (final f in files.take(shown)) '• $f',
+      if (files.length > shown) '…and ${files.length - shown} more',
+    ].join('\n');
+    final tellDeveloper = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Some audio can\'t be played'),
+        content: SingleChildScrollView(
+          child: Text(
+              'The app can\'t play ${files.length == 1 ? 'this file' : 'these files'}. '
+              'The format may not be supported yet, or the file may be '
+              'damaged:\n\n$list\n\n'
+              'Would you like to tell the developer, so the format can be '
+              'added? The other cards will still be imported.'),
+        ),
+        actionsOverflowDirection: VerticalDirection.down,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Tell the developer'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('No, I made a mistake'),
+          ),
+        ],
+      ),
+    );
+    if (tellDeveloper != true) return false;
+    final opened = await emailUnsupportedAudioReport(files);
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('No email app found, so the message wasn\'t sent.')));
+    }
+    return true;
   }
 
   @override

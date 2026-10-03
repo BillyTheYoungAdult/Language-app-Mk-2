@@ -50,6 +50,9 @@ dependencies:
   saf_stream: ^4.0.2
   async: ^2.13.1
   fsrs: ^2.0.1
+  url_launcher: ^6.3.3
+  device_info_plus: ^13.3.0
+  package_info_plus: ^10.2.2
 
 dev_dependencies:
   flutter_test:

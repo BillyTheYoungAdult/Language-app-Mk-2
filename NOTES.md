@@ -452,3 +452,38 @@ media session ─► AppAudioHandler.inputs ─► PressDetector ─► ButtonPr
 - **Custom equality:** `ButtonPress` overrides `==` and `hashCode`, so two presses with the same button and count are equal. That's like `@dataclass(frozen=True)` in Python, which gives you `__eq__` and `__hash__`.
 - **`enum.values.byName('volumeUp')`** turns saved text back into an enum value, like `PhysicalButton['volumeUp']` in Python.
 - **Async streams in tests:** a normal `StreamController` delivers events on the next turn of the event loop, so a test has to let that turn happen (`await Future.delayed(Duration.zero)`) before checking. Three tests failed until they did.
+
+## Extra: checking audio at import
+
+### What it does
+
+**Which formats play.** The app doesn't restrict file types; whatever the manifest names gets imported. Android's built-in player handles MP3, M4A/AAC, OGG, Opus, FLAC and WAV.
+
+**The check.** An import now happens in two stages:
+
+1. **Prepare:** copy the audio into a staging folder (`importing/` in the app's storage) and try loading every file into a player. This catches unsupported formats and damaged files alike, which looking at the file name couldn't. Nothing is a deck yet.
+2. **Commit or discard:** if every file plays, the deck is saved straight away. If some don't, a pop-up lists them:
+   - **Tell the developer:** opens the email app with a message ready to send (file *types* only, phone model, Android version and app version; never file names or audio). The playable cards are then imported, and the skipped ones are listed on the summary screen.
+   - **No, I made a mistake:** throws the staged files away. Nothing is imported.
+
+**Fail-safes:**
+- If the app is closed between the two stages, the leftover staging folder is cleared at the next import.
+- If a card's audio still fails to play during a session (for example, a file damaged later), the session shows "Skipped a card: its audio couldn't be played" and moves on instead of waiting forever. The skipped card isn't graded, so it stays due. The end screen counts skips.
+
+**The email address** is a placeholder, `developer@example.com`, in `lib/support/developer_report.dart`. Swap it before sharing the app; a test reminds you while it's still the placeholder. Later, the message will be sent automatically through a server.
+
+### The files
+
+| File | What it does |
+|---|---|
+| `lib/import/audio_check.dart` | `AudioChecker`: which files can be played (the real one loads each into a just_audio player). |
+| `lib/data/deck_library.dart` | `prepareImport` → `PreparedImport` with `unplayableFiles`, `commit()` and `discard()`. |
+| `lib/support/developer_report.dart` | Writes the email and opens it (`url_launcher`, `device_info_plus`, `package_info_plus`). |
+| `lib/ui/import_screen.dart` | The pop-up and the two-stage import. |
+| `lib/session/session_controller.dart` | `_playOrSkip`: a clip that won't play skips its card. |
+
+### Dart ideas used here
+
+- **Two-stage operations:** `prepareImport` returns an object holding everything needed to finish (`commit`) or undo (`discard`) later, after the user decides. It's the same idea as a database transaction, applied to files.
+- **Directory rename as a "move":** committing renames the staging folder into `decks/<id>/`. On the same storage that's instant, however many files there are.
+- **Records as return values:** `unsupportedAudioMessage` returns `({String subject, String body})`, a record with named fields. It's like returning a small `NamedTuple` in Python.

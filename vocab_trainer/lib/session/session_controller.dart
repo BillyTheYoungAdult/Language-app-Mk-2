@@ -105,6 +105,7 @@ class SessionController extends ChangeNotifier {
 
   int _correctCount = 0;
   int _wrongCount = 0;
+  int _skippedCount = 0;
 
   SessionPhase get phase => _phase;
 
@@ -130,6 +131,11 @@ class SessionController extends ChangeNotifier {
 
   int get correctCount => _correctCount;
   int get wrongCount => _wrongCount;
+
+  /// Cards skipped because their audio couldn't be played (e.g. a damaged
+  /// file). Nothing is graded for them. The screen shows a note each time
+  /// this goes up.
+  int get skippedCount => _skippedCount;
 
   /// Starts the session with the first card's prompt.
   Future<void> start() => _nextCard();
@@ -247,13 +253,26 @@ class SessionController extends ChangeNotifier {
   Future<void> _playPrompt() async {
     _cancelCountdown();
     _setPhase(SessionPhase.promptPlaying);
-    await _audio.play(_resolvePath(_current!.promptAudioPath));
+    await _playOrSkip(_current!.promptAudioPath);
   }
 
   Future<void> _playAnswer() async {
     _cancelCountdown();
     _setPhase(SessionPhase.answerPlaying);
-    await _audio.play(_resolvePath(_current!.answerAudioPath));
+    await _playOrSkip(_current!.answerAudioPath);
+  }
+
+  /// Plays a clip; if it can't be played (an unsupported or damaged file),
+  /// skips the card instead of waiting forever for a clip that never ends.
+  /// The card isn't graded, so it stays due and comes up again next time.
+  Future<void> _playOrSkip(String relativePath) async {
+    try {
+      await _audio.play(_resolvePath(relativePath));
+    } catch (_) {
+      _skippedCount++;
+      _answerHeard = false;
+      await _nextCard();
+    }
   }
 
   void _cancelCountdown() {

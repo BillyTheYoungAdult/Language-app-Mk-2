@@ -6,8 +6,10 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../import/audio_check.dart';
 import '../import/card_source.dart';
 import 'card_store.dart';
+import 'models.dart';
 
 /// What an import did, for the summary screen.
 class ImportResult {
@@ -24,13 +26,24 @@ class ImportResult {
 }
 
 class DeckLibrary {
-  DeckLibrary({required this.store, required this.root});
+  DeckLibrary({
+    required this.store,
+    required this.root,
+    required this.audioChecker,
+  });
 
   final CardStore store;
 
   /// The app's private documents folder (from path_provider). Audio lives in
   /// `<root>/decks/<deck id>/`.
   final Directory root;
+
+  /// Tells which imported audio files can actually be played.
+  final AudioChecker audioChecker;
+
+  /// Where an import's audio waits while the user decides what to do about
+  /// unplayable files. Nothing in here belongs to a deck yet.
+  static const _stagingFolder = 'importing';
 
   /// The real file for a stored relative path such as `decks/3/bonjour.mp3`.
   ///
@@ -40,47 +53,55 @@ class DeckLibrary {
   File audioFile(String relativePath) =>
       File(p.joinAll([root.path, ...relativePath.split('/')]));
 
-  /// Saves the cards from [source] as a new deck.
-  ///
-  /// Cards that can't be used are skipped and listed in
-  /// [ImportResult.problems]; the rest are still imported. If no card at all
-  /// is usable, no deck is created. Throws [ImportException] if the source
-  /// can't be read at all (e.g. no manifest).
+  /// Imports in one go, skipping any cards whose audio can't be played. (The
+  /// import screen uses [prepareImport] instead, so it can ask first.)
   Future<ImportResult> importDeck({
+    required String name,
+    required String languageCode,
+    required CardSource source,
+  }) async =>
+      (await prepareImport(
+              name: name, languageCode: languageCode, source: source))
+          .commit();
+
+  /// Step 1 of an import: reads the source, copies its audio into a staging
+  /// folder and checks every file can be played. Nothing is saved as a deck
+  /// until [PreparedImport.commit]; [PreparedImport.discard] throws it all
+  /// away. Throws [ImportException] if the source can't be read at all.
+  Future<PreparedImport> prepareImport({
     required String name,
     required String languageCode,
     required CardSource source,
   }) async {
     final batch = await source.load();
     final problems = [...batch.problems];
-    if (batch.cards.isEmpty) {
-      return ImportResult(deckId: null, importedCount: 0, problems: problems);
-    }
 
-    final now = DateTime.now();
-    final deckId = await store.insertDeck(
-        name: name, languageCode: languageCode, createdAt: now);
-    await _deckDir(deckId).create(recursive: true);
+    // Leftovers from an import the app was closed in the middle of.
+    final stagingRoot = Directory(p.join(root.path, _stagingFolder));
+    if (await stagingRoot.exists()) await stagingRoot.delete(recursive: true);
+    final staging = await Directory(p.join(stagingRoot.path, 'current'))
+        .create(recursive: true);
 
     try {
-      // Several cards may share one audio file; copy it only once.
+      // Several cards may share one audio file; copy it only once. Keys are
+      // lower-case names (Android's shared storage ignores case).
       final copied = <String, String>{};
       Future<String> copyIn(SourceFile file) async {
         final key = file.name.toLowerCase();
         final existing = copied[key];
         if (existing != null) return existing;
-        final relative = 'decks/$deckId/${p.basename(file.name)}';
-        await file.copyTo(audioFile(relative).path);
-        copied[key] = relative;
-        return relative;
+        final fileName = p.basename(file.name);
+        await file.copyTo(p.join(staging.path, fileName));
+        copied[key] = fileName;
+        return fileName;
       }
 
-      final rows = <NewCardRow>[];
+      final cards = <_StagedCard>[];
       for (final card in batch.cards) {
         try {
-          rows.add(NewCardRow(
-            promptAudioPath: await copyIn(card.promptAudio),
-            answerAudioPath: await copyIn(card.answerAudio),
+          cards.add(_StagedCard(
+            promptFile: await copyIn(card.promptAudio),
+            answerFile: await copyIn(card.answerAudio),
             promptText: card.promptText,
             answerText: card.answerText,
           ));
@@ -90,23 +111,21 @@ class DeckLibrary {
         }
       }
 
-      if (rows.isEmpty) {
-        await deleteDeck(deckId);
-        return ImportResult(deckId: null, importedCount: 0, problems: problems);
-      }
-      await store.insertCards(
-        deckId: deckId,
+      final badPaths = await audioChecker.unplayable(
+          [for (final name in copied.values) p.join(staging.path, name)]);
+      return PreparedImport._(
+        library: this,
+        name: name,
         languageCode: languageCode,
         origin: source.origin,
-        cards: rows,
-        createdAt: now,
+        staging: staging,
+        cards: cards,
+        problems: problems,
+        unplayableFiles: [for (final path in badPaths) p.basename(path)]
+          ..sort(),
       );
-      return ImportResult(
-          deckId: deckId, importedCount: rows.length, problems: problems);
     } catch (_) {
-      // Something unexpected: undo the half-made deck, then let the error
-      // reach the screen.
-      await deleteDeck(deckId);
+      await staging.delete(recursive: true);
       rethrow;
     }
   }
@@ -120,4 +139,118 @@ class DeckLibrary {
 
   Directory _deckDir(int deckId) =>
       Directory(p.join(root.path, 'decks', '$deckId'));
+}
+
+/// A card whose audio is in the staging folder, waiting to be saved.
+class _StagedCard {
+  _StagedCard({
+    required this.promptFile,
+    required this.answerFile,
+    this.promptText,
+    this.answerText,
+  });
+
+  final String promptFile;
+  final String answerFile;
+  final String? promptText;
+  final String? answerText;
+}
+
+/// An import that's been checked but not saved yet.
+class PreparedImport {
+  PreparedImport._({
+    required this._library,
+    required this.name,
+    required this.languageCode,
+    required this._origin,
+    required this._staging,
+    required this._cards,
+    required this.problems,
+    required this.unplayableFiles,
+  });
+
+  final DeckLibrary _library;
+  final String name;
+  final String languageCode;
+  final CardOrigin _origin;
+  final Directory _staging;
+  final List<_StagedCard> _cards;
+
+  /// Rows already skipped (missing files, blank names, failed copies).
+  final List<String> problems;
+
+  /// Audio files the app can't play, by name. Cards using them are skipped
+  /// if the import goes ahead.
+  final List<String> unplayableFiles;
+
+  /// Step 2: saves the deck with every card whose audio can be played.
+  /// If none can, no deck is created.
+  Future<ImportResult> commit() async {
+    final bad = unplayableFiles.toSet();
+    final usable = <_StagedCard>[];
+    final allProblems = [...problems];
+    for (final card in _cards) {
+      final unplayable = [card.promptFile, card.answerFile]
+          .where(bad.contains)
+          .toSet();
+      if (unplayable.isEmpty) {
+        usable.add(card);
+      } else {
+        allProblems.add('${card.promptFile} / ${card.answerFile}: skipped, '
+            '${unplayable.join(' and ')} can\'t be played.');
+      }
+    }
+    if (usable.isEmpty) {
+      await discard();
+      return ImportResult(deckId: null, importedCount: 0, problems: allProblems);
+    }
+
+    final store = _library.store;
+    final now = DateTime.now();
+    final deckId = await store.insertDeck(
+        name: name, languageCode: languageCode, createdAt: now);
+    try {
+      // Move the staged audio into place as the deck's folder.
+      final deckDir = _library._deckDir(deckId);
+      await deckDir.parent.create(recursive: true);
+      await _staging.rename(deckDir.path);
+
+      // Delete files no imported card uses (the unplayable ones, and any
+      // partner of an unplayable file).
+      final used = {for (final c in usable) ...[c.promptFile, c.answerFile]};
+      await for (final entity in deckDir.list()) {
+        if (entity is File && !used.contains(p.basename(entity.path))) {
+          await entity.delete();
+        }
+      }
+
+      await store.insertCards(
+        deckId: deckId,
+        languageCode: languageCode,
+        origin: _origin,
+        cards: [
+          for (final c in usable)
+            NewCardRow(
+              promptAudioPath: 'decks/$deckId/${c.promptFile}',
+              answerAudioPath: 'decks/$deckId/${c.answerFile}',
+              promptText: c.promptText,
+              answerText: c.answerText,
+            ),
+        ],
+        createdAt: now,
+      );
+      return ImportResult(
+          deckId: deckId, importedCount: usable.length, problems: allProblems);
+    } catch (_) {
+      // Something unexpected: undo the half-made deck, then let the error
+      // reach the screen.
+      await _library.deleteDeck(deckId);
+      rethrow;
+    }
+  }
+
+  /// Throws the whole import away ("No, I made a mistake").
+  Future<void> discard() async {
+    if (await _staging.exists()) await _staging.delete(recursive: true);
+  }
 }

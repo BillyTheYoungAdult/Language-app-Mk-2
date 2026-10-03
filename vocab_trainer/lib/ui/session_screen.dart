@@ -148,9 +148,19 @@ class _SessionScreenState extends State<SessionScreen> {
     await widget.handler.deactivate(_lease);
   }
 
-  /// Runs once when the session finishes: count what's left, and after a
-  /// Learn session check the workload.
+  /// How many skipped cards have already been reported on screen.
+  int _skipsShown = 0;
+
+  /// Runs on every change: reports a skipped card, and once the session
+  /// finishes, counts what's left and (after a Learn session) checks the
+  /// workload.
   void _onChange() {
+    if (_controller.skippedCount > _skipsShown) {
+      _skipsShown = _controller.skippedCount;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Skipped a card: its audio couldn\'t be played.'),
+      ));
+    }
     if (_controller.phase != SessionPhase.finished || _finishHandled) return;
     _finishHandled = true;
     _handleFinish();
@@ -419,7 +429,9 @@ class _SessionScreenState extends State<SessionScreen> {
           Text('Session finished',
               style: Theme.of(context).textTheme.headlineSmall),
           const SizedBox(height: 8),
-          Text('${c.correctCount} correct, ${c.wrongCount} wrong'),
+          Text('${c.correctCount} correct, ${c.wrongCount} wrong'
+              '${c.skippedCount == 0 ? '' : ', ${c.skippedCount} skipped '
+                  '(audio couldn\'t be played)'}'),
           const SizedBox(height: 16),
           if (next > 0) ...[
             FilledButton(

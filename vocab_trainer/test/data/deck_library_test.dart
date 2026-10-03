@@ -11,13 +11,26 @@ import 'package:vocab_trainer/data/card_store.dart';
 import 'package:vocab_trainer/data/database.dart';
 import 'package:vocab_trainer/data/deck_library.dart';
 import 'package:vocab_trainer/data/models.dart';
+import 'package:vocab_trainer/import/audio_check.dart';
 import 'package:vocab_trainer/import/card_source.dart';
 import 'package:vocab_trainer/import/folder_card_source.dart';
 import 'package:vocab_trainer/import/local_folder.dart';
 
+/// Pretends files with the given names can't be played; everything else can.
+class FakeAudioChecker implements AudioChecker {
+  FakeAudioChecker([this.badNames = const {}]);
+
+  final Set<String> badNames;
+
+  @override
+  Future<Set<String>> unplayable(List<String> paths) async =>
+      {for (final path in paths) if (badNames.contains(p.basename(path))) path};
+}
+
 void main() {
   late Directory temp;
   late Directory sourceDir; // Plays the folder the user picks.
+  late Directory root; // Plays the app's private storage.
   late Database db;
   late DeckLibrary library;
 
@@ -26,12 +39,13 @@ void main() {
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('vocab_trainer_test');
     sourceDir = await Directory(p.join(temp.path, 'French basics')).create();
-    final root = await Directory(p.join(temp.path, 'app')).create();
+    root = await Directory(p.join(temp.path, 'app')).create();
     db = await openAppDatabase(
       factory: databaseFactoryFfi,
       path: p.join(temp.path, 'test.db'),
     );
-    library = DeckLibrary(store: CardStore(db), root: root);
+    library = DeckLibrary(
+        store: CardStore(db), root: root, audioChecker: FakeAudioChecker());
   });
 
   tearDown(() async {
@@ -138,6 +152,69 @@ void main() {
     // The second card was never reviewed, so it is left out.
     expect(await store.lastRatings(deckId), {first.id: 3});
     expect(second.id, isNot(first.id));
+  });
+
+  group('unplayable audio', () {
+    /// A deck of two cards where chat.wma can't be played.
+    Future<PreparedImport> prepare() async {
+      write('deck.csv', 'prompt_file,answer_file\n'
+          'hello.mp3,bonjour.mp3\n'
+          'cat.mp3,chat.wma\n');
+      for (final name in ['hello.mp3', 'bonjour.mp3', 'cat.mp3', 'chat.wma']) {
+        write(name, 'audio:$name');
+      }
+      library = DeckLibrary(
+        store: library.store,
+        root: root,
+        audioChecker: FakeAudioChecker({'chat.wma'}),
+      );
+      return library.prepareImport(
+        name: 'French basics',
+        languageCode: 'fr-FR',
+        source: FolderCardSource(LocalFolder(sourceDir)),
+      );
+    }
+
+    test('preparing lists unplayable files and saves nothing yet', () async {
+      final prepared = await prepare();
+
+      expect(prepared.unplayableFiles, ['chat.wma']);
+      expect(await library.store.decks(), isEmpty);
+    });
+
+    test('going ahead imports the rest and leaves the bad files out',
+        () async {
+      final result = await (await prepare()).commit();
+
+      expect(result.importedCount, 1);
+      expect(result.problems.single, contains('chat.wma can\'t be played'));
+      final deckDir = Directory(p.join(root.path, 'decks', '${result.deckId}'));
+      final kept = [
+        for (final f in deckDir.listSync()) p.basename(f.path),
+      ]..sort();
+      // cat.mp3 only belonged to the skipped card, so it goes too.
+      expect(kept, ['bonjour.mp3', 'hello.mp3']);
+    });
+
+    test('"No, I made a mistake" leaves no deck and no files', () async {
+      final prepared = await prepare();
+
+      await prepared.discard();
+
+      expect(await library.store.decks(), isEmpty);
+      expect(Directory(p.join(root.path, 'importing', 'current')).existsSync(),
+          isFalse);
+    });
+
+    test('a leftover from an interrupted import is cleaned up', () async {
+      final leftover =
+          File(p.join(root.path, 'importing', 'old', 'stale.mp3'))
+            ..createSync(recursive: true);
+
+      await (await prepare()).discard();
+
+      expect(leftover.existsSync(), isFalse);
+    });
   });
 
   test('deleting a deck removes its cards, reviews and audio', () async {
