@@ -19,6 +19,7 @@ import '../session/review_recorder.dart';
 import '../session/session_audio.dart';
 import '../session/session_controller.dart';
 import '../session/session_queue.dart';
+import 'start_session.dart';
 import 'workload_warning.dart';
 
 class SessionScreen extends StatefulWidget {
@@ -171,7 +172,8 @@ class _SessionScreenState extends State<SessionScreen> {
     if (!mounted) return;
     setState(() => _remaining = remaining);
     if (widget.plan.kind != SessionKind.learn || remaining == 0) return;
-    final goAhead = await widget.guard.confirm(context);
+    final goAhead = await widget.guard
+        .confirm(context, language: widget.plan.language!);
     if (!mounted) return;
     if (goAhead) {
       _warningAnswered = true;
@@ -185,8 +187,13 @@ class _SessionScreenState extends State<SessionScreen> {
     final plan = widget.plan;
     if (plan.kind == SessionKind.learn &&
         !_warningAnswered &&
-        !await widget.guard.confirm(context)) {
+        !await widget.guard.confirm(context, language: plan.language!)) {
       return;
+    }
+    // A 3rd Review in a row: offer continuous mode.
+    if (widget.settings.noteSessionStart(isReviewAll: plan.isReviewAll) &&
+        mounted) {
+      await offerContinuousMode(context, widget.settings);
     }
     final cards = await widget.queues.batchFor(plan);
     if (cards.isEmpty || !mounted) return;
@@ -416,12 +423,20 @@ class _SessionScreenState extends State<SessionScreen> {
   Widget _buildFinished(BuildContext context) {
     final c = _controller;
     final remaining = _remaining;
-    final verb = widget.plan.kind == SessionKind.learn ? 'Learn' : 'Review';
+    final isLearn = widget.plan.kind == SessionKind.learn;
+    final verb = isLearn ? 'Learn' : 'Review';
+    final settings = widget.settings;
+    // How many the next session would take: a session's worth, or (Review
+    // in continuous mode) everything that's due.
     final next = remaining == null
         ? 0
-        : remaining < widget.settings.cardsPerSession
+        : !isLearn && settings.continuousReview
             ? remaining
-            : widget.settings.cardsPerSession;
+            : remaining < settings.cardsPerSession
+                ? remaining
+                : settings.cardsPerSession;
+    final answers = c.correctCount + c.wrongCount;
+    String plural(int n, String word) => '$n $word${n == 1 ? '' : 's'}';
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -429,9 +444,15 @@ class _SessionScreenState extends State<SessionScreen> {
           Text('Session finished',
               style: Theme.of(context).textTheme.headlineSmall),
           const SizedBox(height: 8),
-          Text('${c.correctCount} correct, ${c.wrongCount} wrong'
-              '${c.skippedCount == 0 ? '' : ', ${c.skippedCount} skipped '
-                  '(audio couldn\'t be played)'}'),
+          if (c.learnedCount > 0)
+            Text('${plural(c.learnedCount, 'new word')} learned'),
+          if (c.reviewedCount > 0)
+            Text('${plural(c.reviewedCount, 'word')} reviewed'),
+          Text('${plural(answers, 'answer')}: ${c.correctCount} correct, '
+              '${c.wrongCount} wrong'),
+          if (c.skippedCount > 0)
+            Text('${plural(c.skippedCount, 'card')} skipped (audio couldn\'t '
+                'be played)'),
           const SizedBox(height: 16),
           if (next > 0) ...[
             FilledButton(

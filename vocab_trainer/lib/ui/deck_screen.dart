@@ -10,6 +10,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
 
 import '../data/deck_library.dart';
+import '../data/languages.dart';
 import '../data/models.dart';
 import '../data/settings.dart';
 import '../scheduling/study_queues.dart';
@@ -41,14 +42,14 @@ class DeckScreen extends StatefulWidget {
   State<DeckScreen> createState() => _DeckScreenState();
 }
 
-/// The deck's cards, each card's latest rating ({card id: rating}), how
-/// many are due for review, and how many are left to learn.
+/// The deck's cards, each card's review history ({card id: ratings, oldest
+/// first}), how many are due for review, and how many are left to learn.
 ///
 /// `(A, B, C, D)` is a Dart *record*: a small fixed group of values, like a
 /// Python tuple, with types checked by the compiler.
 typedef _DeckData = (
   List<VocabCard> cards,
-  Map<int, int> lastRatings,
+  Map<int, List<int>> history,
   int due,
   int toLearn,
 );
@@ -56,15 +57,23 @@ typedef _DeckData = (
 class _DeckScreenState extends State<DeckScreen> {
   late Future<_DeckData> _data = _load();
 
+  /// Whether the home screen's Review includes this deck.
+  late bool _inReviewAll = widget.deck.inReviewAll;
+
   Future<_DeckData> _load() async {
     final store = widget.library.store;
     final id = widget.deck.id;
     return (
       await store.cardsInDeck(id),
-      await store.lastRatings(id),
+      await store.reviewHistory(id),
       await widget.queues.dueCount(deckId: id),
       await widget.queues.newCount(id),
     );
+  }
+
+  Future<void> _setInReviewAll(bool value) async {
+    setState(() => _inReviewAll = value);
+    await widget.library.store.setDeckInReviewAll(widget.deck.id, value);
   }
 
   /// A simple player just for previewing. The session player plays through
@@ -153,43 +162,60 @@ class _DeckScreenState extends State<DeckScreen> {
             return const Center(child: CircularProgressIndicator());
           }
           // Unpack the record, like `a, b, c, d = values` in Python.
-          final (cards, lastRatings, due, toLearn) = data;
+          final (cards, history, due, toLearn) = data;
           final deck = widget.deck;
           final now = DateTime.now();
           return ListView.separated(
-            // One extra item at the top: the Review and Learn buttons.
+            // One extra item at the top: the Review and Learn buttons, and
+            // the "Include in Review" switch.
             itemCount: cards.length + 1,
             separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, i) => i == 0
-                ? Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: due == 0
-                                ? null
-                                : () => _start(SessionPlan.review(
-                                    deckId: deck.id, title: deck.name)),
-                            child: Text('Review · $due due'),
-                          ),
+                ? Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton(
+                                onPressed: due == 0
+                                    ? null
+                                    : () => _start(SessionPlan.review(
+                                        deckId: deck.id, title: deck.name)),
+                                child: Text('Review · $due due'),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: FilledButton.tonal(
+                                onPressed: toLearn == 0
+                                    ? null
+                                    : () => _start(SessionPlan.learn(
+                                        deckId: deck.id,
+                                        language:
+                                            baseLanguage(deck.languageCode),
+                                        title: deck.name)),
+                                child: Text('Learn · $toLearn'),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: FilledButton.tonal(
-                            onPressed: toLearn == 0
-                                ? null
-                                : () => _start(SessionPlan.learn(
-                                    deckId: deck.id, title: deck.name)),
-                            child: Text('Learn · $toLearn'),
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                      SwitchListTile(
+                        dense: true,
+                        title: const Text('Include in Review'),
+                        subtitle: const Text(
+                            'The home screen\'s Review button covers this '
+                            'deck. Off: review it from here only.'),
+                        value: _inReviewAll,
+                        onChanged: _setInReviewAll,
+                      ),
+                    ],
                   )
                 : _CardTile(
                     card: cards[i - 1],
-                    lastRating: lastRatings[cards[i - 1].id],
+                    history: history[cards[i - 1].id] ?? const [],
                     dueLabel: describeDue(cards[i - 1].schedule, now),
                     onPlay: _play,
                   ),
@@ -201,20 +227,19 @@ class _DeckScreenState extends State<DeckScreen> {
 }
 
 /// One row: the card's text (or file names when there's no text), a play
-/// button for each side, and the card's last result (✓ or ✗) if it has one.
+/// button for each side, its history strip and when it's next due.
 class _CardTile extends StatelessWidget {
   const _CardTile({
     required this.card,
-    required this.lastRating,
+    required this.history,
     required this.dueLabel,
     required this.onPlay,
   });
 
   final VocabCard card;
 
-  /// The FSRS rating number of the latest review (1 = again/wrong), or null
-  /// if the card has never been graded.
-  final int? lastRating;
+  /// The card's ratings, oldest first (empty if never graded).
+  final List<int> history;
 
   /// When the card is next due, e.g. "new", "due now", "in 3 days".
   final String dueLabel;
@@ -224,7 +249,6 @@ class _CardTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final prompt = card.promptText ?? p.basename(card.promptAudioPath);
     final answer = card.answerText ?? p.basename(card.answerAudioPath);
-    final rating = lastRating;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       child: Row(
@@ -246,13 +270,52 @@ class _CardTile extends StatelessWidget {
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              if (rating != null)
-                rating == Rating.again.value
-                    ? const Icon(Icons.close, color: Colors.red)
-                    : const Icon(Icons.check, color: Colors.green),
+              if (history.isNotEmpty) _HistoryStrip(history),
+              const SizedBox(height: 4),
               Text(dueLabel, style: Theme.of(context).textTheme.labelSmall),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A card's recent results as a row of thin marks, oldest on the left:
+/// green for correct, red for wrong.
+class _HistoryStrip extends StatelessWidget {
+  const _HistoryStrip(this.ratings);
+
+  final List<int> ratings;
+
+  /// How many of the most recent results to show (the strip has to fit next
+  /// to the card's text on a small screen).
+  static const _shown = 12;
+
+  @override
+  Widget build(BuildContext context) {
+    final recent = ratings.length > _shown
+        ? ratings.sublist(ratings.length - _shown)
+        : ratings;
+    final wrong = recent.where((r) => r == Rating.again.value).length;
+    return Semantics(
+      // Read aloud by screen readers instead of describing each mark.
+      label: '${recent.length - wrong} correct, $wrong wrong recently',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final rating in recent)
+            Container(
+              width: 4,
+              height: 14,
+              margin: const EdgeInsets.only(left: 2),
+              decoration: BoxDecoration(
+                color: rating == Rating.again.value
+                    ? Colors.red
+                    : Colors.green,
+                borderRadius: BorderRadius.circular(1),
+              ),
+            ),
         ],
       ),
     );

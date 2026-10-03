@@ -1,7 +1,7 @@
 // The workload forecast: how many reviews are coming over the next few days,
-// and whether that's enough to warn before learning more. Pure Dart, tested
-// in test/scheduling/workload_test.dart. The later bar chart will use the
-// same forecast over a week.
+// and whether that's enough to warn before learning more. The week-ahead
+// chart uses the same forecast over seven days. Pure Dart, tested in
+// test/scheduling/workload_test.dart.
 
 /// Reviews due per day: [perDay][0] is today (including anything overdue),
 /// [perDay][1] tomorrow, and so on.
@@ -44,6 +44,18 @@ class WorkloadForecast {
         2 => 'the day after tomorrow',
         _ => 'in $day days',
       };
+}
+
+/// The chart's name for a forecast day: "Today", "Tomorrow", then e.g.
+/// "Sat 5".
+String dayLabel(int dayIndex, DateTime now) {
+  if (dayIndex == 0) return 'Today';
+  if (dayIndex == 1) return 'Tomorrow';
+  final today = startOfDay(now);
+  final day = DateTime(today.year, today.month, today.day + dayIndex);
+  const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  // DateTime.weekday runs from 1 (Monday) to 7 (Sunday).
+  return '${weekdays[day.weekday - 1]} ${day.day}';
 }
 
 /// Midnight at the start of [time]'s day, in the phone's own time zone.

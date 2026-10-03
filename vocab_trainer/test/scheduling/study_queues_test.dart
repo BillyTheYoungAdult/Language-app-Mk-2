@@ -45,12 +45,13 @@ void main() {
   });
 
   /// Creates a deck with [count] new cards and returns the cards.
-  Future<List<VocabCard>> deckWith(int count) async {
+  Future<List<VocabCard>> deckWith(int count,
+      {String language = 'fr-FR'}) async {
     final deckId = await store.insertDeck(
-        name: 'Deck', languageCode: 'fr-FR', createdAt: now);
+        name: 'Deck', languageCode: language, createdAt: now);
     await store.insertCards(
       deckId: deckId,
-      languageCode: 'fr-FR',
+      languageCode: language,
       origin: CardOrigin.imported,
       cards: [
         for (var i = 0; i < count; i++)
@@ -83,7 +84,8 @@ void main() {
       () async {
     final cards = await deckWith(5);
     await grade(cards[0], Rating.good, now.subtract(const Duration(hours: 1)));
-    final plan = SessionPlan.learn(deckId: cards.first.deckId, title: 'Deck');
+    final plan = SessionPlan.learn(
+        deckId: cards.first.deckId, language: 'fr', title: 'Deck');
 
     expect(ids(await queues.batchFor(plan)), [cards[1].id, cards[2].id]);
     expect(await queues.newCount(cards.first.deckId), 4);
@@ -97,7 +99,8 @@ void main() {
       await grade(card, Rating.good, now.subtract(const Duration(hours: 2)));
       await grade(card, Rating.good, now.subtract(const Duration(hours: 1)));
     }
-    final plan = SessionPlan.learn(deckId: cards.first.deckId, title: 'Deck');
+    final plan = SessionPlan.learn(
+        deckId: cards.first.deckId, language: 'fr', title: 'Deck');
 
     expect(ids(await queues.batchFor(plan)), [cards[2].id]);
   });
@@ -132,6 +135,73 @@ void main() {
     expect(ids(onlyA), [deckA[0].id]);
   });
 
+  /// Grades every card wrong a day ago, so all are due now.
+  Future<void> allDue(List<VocabCard> cards) async {
+    for (final card in cards) {
+      await grade(card, Rating.again, now.subtract(const Duration(days: 1)));
+    }
+  }
+
+  test('review for a language covers fr, fr-FR, fr-CA but not German',
+      () async {
+    final french = await deckWith(1, language: 'fr-FR');
+    final canadian = await deckWith(1, language: 'fr-CA');
+    final german = await deckWith(1, language: 'de-DE');
+    await allDue([...french, ...canadian, ...german]);
+
+    final batch = await queues.batchFor(
+        const SessionPlan.review(language: 'fr', title: 'French'));
+
+    expect(ids(batch).toSet(), {french.single.id, canadian.single.id});
+    expect(await queues.dueCount(language: 'de'), 1);
+  });
+
+  test('a deck left out of Review is skipped there, but not on its own',
+      () async {
+    final kept = await deckWith(1);
+    final retired = await deckWith(1);
+    await allDue([...kept, ...retired]);
+    await store.setDeckInReviewAll(retired.single.deckId, false);
+
+    final all = await queues.batchFor(
+        const SessionPlan.review(language: 'fr', title: 'French'));
+    final ownScreen = await queues.batchFor(
+        SessionPlan.review(deckId: retired.single.deckId, title: 'Cooking'));
+
+    expect(ids(all), [kept.single.id]);
+    expect(ids(ownScreen), [retired.single.id]);
+    expect((await store.decks()).map((d) => d.inReviewAll).toSet(),
+        {true, false});
+  });
+
+  test('continuous mode takes everything due, not a session\'s worth',
+      () async {
+    final cards = await deckWith(5); // Cards per session is 2 in these tests.
+    await allDue(cards);
+    await settings.setContinuousReview(true);
+
+    final batch = await queues.batchFor(
+        const SessionPlan.review(language: 'fr', title: 'French'));
+
+    expect(batch, hasLength(5));
+  });
+
+  test('review order: hardest first, and shuffled', () async {
+    final cards = await deckWith(3);
+    await allDue(cards);
+    // Wrong twice more makes card 1 the hardest (highest FSRS difficulty).
+    await grade(cards[1], Rating.again, now.subtract(const Duration(hours: 5)));
+    await grade(cards[1], Rating.again, now.subtract(const Duration(hours: 4)));
+    await settings.setCardsPerSession(3);
+    const plan = SessionPlan.review(language: 'fr', title: 'French');
+
+    await settings.setReviewOrder(ReviewOrder.hardestFirst);
+    expect(ids(await queues.batchFor(plan)).first, cards[1].id);
+
+    await settings.setReviewOrder(ReviewOrder.shuffled);
+    expect(ids(await queues.batchFor(plan)).toSet(), ids(cards).toSet());
+  });
+
   group('workload warning', () {
     late WorkloadGuard guard;
 
@@ -144,7 +214,7 @@ void main() {
       final cards = await deckWith(1);
       await grade(cards.single, Rating.again, now); // 1 due today.
 
-      expect(await guard.pendingWarning(), isNull);
+      expect(await guard.pendingWarning(language: 'fr'), isNull);
     });
 
     test('warns when a day reaches the threshold, and not once switched off',
@@ -154,12 +224,45 @@ void main() {
         await grade(card, Rating.again, now); // Both due today.
       }
 
-      expect(await guard.pendingWarning(),
+      expect(await guard.pendingWarning(language: 'fr'),
           contains('review 2 by the end of the day'));
 
       await settings.setWorkloadWarning(false);
-      expect(await guard.pendingWarning(), isNull);
+      expect(await guard.pendingWarning(language: 'fr'), isNull);
     });
+
+    test('only counts that language, and not decks left out of Review',
+        () async {
+      final french = await deckWith(1);
+      final german = await deckWith(2, language: 'de-DE');
+      final retired = await deckWith(2);
+      for (final card in [...french, ...german, ...retired]) {
+        await grade(card, Rating.again, now);
+      }
+      await store.setDeckInReviewAll(retired.first.deckId, false);
+
+      // French: 1 card counts (the retired deck's 2 don't); German: 2.
+      expect(await guard.pendingWarning(language: 'fr'), isNull);
+      expect(await guard.pendingWarning(language: 'de'), isNotNull);
+      expect((await guard.forecast(language: 'fr', days: 7)).perDay,
+          [1, 0, 0, 0, 0, 0, 0]);
+    });
+  });
+
+  test('continuous mode is offered on the 3rd Review in a row', () {
+    expect(settings.noteSessionStart(isReviewAll: true), isFalse);
+    expect(settings.noteSessionStart(isReviewAll: true), isFalse);
+    expect(settings.noteSessionStart(isReviewAll: true), isTrue); // 3rd.
+
+    // Another kind of session resets the count.
+    settings.noteSessionStart(isReviewAll: false);
+    expect(settings.noteSessionStart(isReviewAll: true), isFalse);
+
+    // "No thanks" stops the offer until the app is next opened.
+    settings
+      ..noteSessionStart(isReviewAll: true)
+      ..declineContinuousOffer();
+    expect(settings.noteSessionStart(isReviewAll: true), isFalse);
   });
 
   test('settings are saved and come back after a restart', () async {
@@ -168,6 +271,11 @@ void main() {
     await settings.setWorkloadWarning(false);
     expect(settings.gradeAnytime, isFalse); // Off by default.
     await settings.setGradeAnytime(true);
+    expect(settings.reviewOrder, ReviewOrder.mostOverdue); // The default.
+    await settings.setReviewOrder(ReviewOrder.hardestFirst);
+    expect(settings.continuousReview, isFalse); // Off by default.
+    await settings.setContinuousReview(true);
+    await settings.setHomeLanguage('de');
 
     final reloaded = await Settings.load(store);
 
@@ -175,6 +283,9 @@ void main() {
     expect(reloaded.warningThreshold, 40);
     expect(reloaded.workloadWarning, isFalse);
     expect(reloaded.gradeAnytime, isTrue);
+    expect(reloaded.reviewOrder, ReviewOrder.hardestFirst);
+    expect(reloaded.continuousReview, isTrue);
+    expect(reloaded.homeLanguage, 'de');
   });
 
   test('button settings are saved; the intro shows before sessions 1 and 2',

@@ -18,6 +18,18 @@ enum CardOrigin {
       values.firstWhere((origin) => origin.dbValue == value);
 }
 
+/// The order Review plays due cards in (a setting). Cards that come back
+/// within a session always return in due order.
+enum ReviewOrder {
+  mostOverdue('Most overdue first'),
+  shuffled('Shuffled'),
+  hardestFirst('Hardest first');
+
+  const ReviewOrder(this.label);
+
+  final String label;
+}
+
 /// One imported deck. One import = one deck.
 class Deck {
   Deck({
@@ -26,6 +38,7 @@ class Deck {
     required this.languageCode,
     required this.createdAt,
     required this.cardCount,
+    this.inReviewAll = true,
   });
 
   /// Builds a Deck from a database row (a map of column name to value).
@@ -36,6 +49,7 @@ class Deck {
         languageCode: row['language_code'] as String,
         createdAt: DateTime.parse(row['created_at'] as String),
         cardCount: row['card_count'] as int? ?? 0,
+        inReviewAll: (row['in_review_all'] as int? ?? 1) == 1,
       );
 
   final int id;
@@ -45,6 +59,10 @@ class Deck {
   final String languageCode;
   final DateTime createdAt;
   final int cardCount;
+
+  /// Whether the home screen's "Review" includes this deck. Excluded decks
+  /// can still be reviewed from their own screen.
+  final bool inReviewAll;
 }
 
 /// One card: a prompt/answer pair of audio files.

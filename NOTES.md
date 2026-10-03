@@ -487,3 +487,40 @@ media session ─► AppAudioHandler.inputs ─► PressDetector ─► ButtonPr
 - **Two-stage operations:** `prepareImport` returns an object holding everything needed to finish (`commit`) or undo (`discard`) later, after the user decides. It's the same idea as a database transaction, applied to files.
 - **Directory rename as a "move":** committing renames the staging folder into `decks/<id>/`. On the same storage that's instant, however many files there are.
 - **Records as return values:** `unsupportedAudioMessage` returns `({String subject, String body})`, a record with named fields. It's like returning a small `NamedTuple` in Python.
+
+## Extras: languages, Review options, Week ahead, history
+
+### What they do
+
+| Feature | Where | How it works |
+|---|---|---|
+| **One language at a time** | Home screen title ("French ▾") | Lists the languages you have decks for, grouped by base language (`fr`, `fr-FR`, `fr-CA` are all French). The home screen and its Review show only that language. Your choice is remembered. |
+| **Language picker** | Import screen | A box with a filtered list of about 45 common languages ("French (fr-FR)"). You can also type any code. Choosing a folder fills in a guess from its name: "French basics" → French, "Vocabulario español" → Spanish, "日本語" → Japanese. |
+| **Include in Review** | Deck screen switch | Off: the deck is left out of the home screen's Review and of the workload warning, but you can still review it from its own screen. |
+| **Review order** | Settings | Most overdue first (default), shuffled, or hardest first (FSRS's difficulty number). |
+| **Continuous review** | Settings, or the offer | Review plays everything due in one go. A pop-up offers it on your 3rd home-screen Review in a row. |
+| **Workload warning** | Before learning | Now counts only that deck's language, and not decks left out of Review. |
+| **Week ahead** | ⋮ menu | A bar per day for the next 7 days: reviews due in the home screen's language, red at or over your warning threshold. Drawn with plain widgets, no chart package. |
+| **History strip** | Deck screen | Each card shows its last 12 results as thin marks, oldest first: green correct, red wrong. |
+| **Session summary** | End of a session | New words learned, words reviewed, and answers correct/wrong. A new word counts once, even if it came back. |
+
+**Database version 3** adds one column, `decks.in_review_all`. It upgrades on first launch, and existing decks start included.
+
+### The files
+
+| File | What it does |
+|---|---|
+| `lib/data/languages.dart` | The language list, display names (`languageName`), base language (`baseLanguage`) and the guess (`suggestLanguage`). |
+| `lib/data/card_store.dart` | Due-card queries by deck or by language (only included decks), in the chosen order; review history; the Include in Review switch. |
+| `lib/data/settings.dart` | Review order, continuous review, the home-screen language, and the in-memory "Reviews in a row" counter. |
+| `lib/scheduling/study_queues.dart` | `SessionPlan` now carries a language; continuous mode takes everything due. |
+| `lib/ui/forecast_screen.dart` | Week ahead. |
+| `lib/ui/decks_screen.dart`, `deck_screen.dart`, `import_screen.dart`, `settings_screen.dart`, `session_screen.dart`, `start_session.dart` | The screens above, plus the continuous-mode offer. |
+
+### Dart and SQL ideas used here
+
+- **`JOIN`:** due cards are now read with `cards c JOIN decks d ON d.id = c.deck_id`, because the language and the Include in Review flag live on the deck. In Python with sqlite3 it's the same SQL.
+- **`ORDER BY RANDOM()`:** SQLite shuffles for us, for "Shuffled" order.
+- **Unicode-aware regular expressions:** `RegExp(r'[^\p{L}]+', unicode: true)` splits text on anything that isn't a letter in *any* alphabet, so "español" stays one word. In Python you'd use the `regex` module for `\p{L}`.
+- **`if (x case final y?)`:** pattern matching inside an `if`. It means "if x isn't null, call it y". It's used to show "Week ahead" in the menu only when there's a language to chart.
+- **Animation hooks:** each chart bar and history strip is its own small widget, so they can later become animated widgets without changing anything around them.

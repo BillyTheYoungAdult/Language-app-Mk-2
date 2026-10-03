@@ -1,14 +1,17 @@
-// The home screen: "Review" (all decks) at the top, the list of decks each
-// with a "Learn" button, an Import button, and a menu with Settings and the
+// The home screen, one language at a time: a language switcher as the title,
+// "Review" (that language's decks) at the top, the decks each with a "Learn"
+// button, an Import button, and a menu with Week ahead, Settings and the
 // controls probe.
 
 import 'package:flutter/material.dart';
 
 import '../data/deck_library.dart';
+import '../data/languages.dart';
 import '../data/models.dart';
 import '../data/settings.dart';
 import '../scheduling/study_queues.dart';
 import 'deck_screen.dart';
+import 'forecast_screen.dart';
 import 'import_screen.dart';
 import 'start_session.dart';
 import 'workload_warning.dart';
@@ -42,13 +45,32 @@ class DecksScreen extends StatefulWidget {
   State<DecksScreen> createState() => _DecksScreenState();
 }
 
-/// Everything the screen shows: the decks, each deck's counts
-/// ({deck id: (due, to learn)}), and the number due across all decks.
-typedef _HomeData = (
-  List<Deck> decks,
-  Map<int, (int due, int toLearn)> perDeck,
-  int dueAll,
-);
+/// Everything the screen shows.
+class _HomeData {
+  _HomeData({
+    required this.languages,
+    required this.language,
+    required this.decks,
+    required this.perDeck,
+    required this.dueAll,
+  });
+
+  /// Base languages you have decks for, with how many decks each
+  /// ({`fr`: 2, `es`: 1}).
+  final Map<String, int> languages;
+
+  /// The language being shown (null when there are no decks).
+  final String? language;
+
+  /// That language's decks.
+  final List<Deck> decks;
+
+  /// Each deck's counts: {deck id: (due, to learn)}.
+  final Map<int, (int due, int toLearn)> perDeck;
+
+  /// Due across that language's decks that are included in Review.
+  final int dueAll;
+}
 
 class _DecksScreenState extends State<DecksScreen> {
   /// The data, loading in the background. A Future is a value that arrives
@@ -58,18 +80,47 @@ class _DecksScreenState extends State<DecksScreen> {
 
   Future<_HomeData> _load() async {
     final queues = widget.queues;
-    final decks = await widget.library.store.decks();
-    return (
-      decks,
-      {
+    final settings = widget.settings;
+    final allDecks = await widget.library.store.decks();
+
+    // Group decks by base language: fr-FR and fr-CA are both "French".
+    final languages = <String, int>{};
+    for (final deck in allDecks) {
+      final base = baseLanguage(deck.languageCode);
+      languages[base] = (languages[base] ?? 0) + 1;
+    }
+    // Show the language chosen last time, if it still has decks; otherwise
+    // the first alphabetically.
+    final sorted = languages.keys.toList()
+      ..sort((a, b) => languageName(a).compareTo(languageName(b)));
+    var language = settings.homeLanguage;
+    if (!languages.containsKey(language)) {
+      language = sorted.firstOrNull;
+      if (language != null) await settings.setHomeLanguage(language);
+    }
+
+    final decks = [
+      for (final deck in allDecks)
+        if (baseLanguage(deck.languageCode) == language) deck,
+    ];
+    return _HomeData(
+      languages: {for (final l in sorted) l: languages[l]!},
+      language: language,
+      decks: decks,
+      perDeck: {
         for (final deck in decks)
           deck.id: (
             await queues.dueCount(deckId: deck.id),
             await queues.newCount(deck.id),
           ),
       },
-      await queues.dueCount(),
+      dueAll: language == null ? 0 : await queues.dueCount(language: language),
     );
+  }
+
+  Future<void> _switchLanguage(String language) async {
+    await widget.settings.setHomeLanguage(language);
+    if (mounted) _reload();
   }
 
   void _reload() {
@@ -102,77 +153,149 @@ class _DecksScreenState extends State<DecksScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Decks'),
-        actions: [
-          PopupMenuButton<void>(
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                child: const Text('Settings'),
-                onTap: () => _open(widget.buildSettings),
-              ),
-              PopupMenuItem(
-                child: const Text('Controls probe'),
-                onTap: () => _open(widget.buildProbe),
-              ),
-            ],
+    // FutureBuilder sits around the whole Scaffold, because the title (the
+    // language switcher) needs the loaded data too.
+    return FutureBuilder<_HomeData>(
+      future: _data,
+      builder: (context, snapshot) => Scaffold(
+        appBar: AppBar(
+          title: snapshot.data?.language == null
+              ? const Text('Decks')
+              : _LanguageSwitcher(
+                  languages: snapshot.data!.languages,
+                  current: snapshot.data!.language!,
+                  onSelected: _switchLanguage,
+                ),
+          actions: [
+            PopupMenuButton<void>(
+              itemBuilder: (_) => [
+                // Only once there's a language to chart.
+                if (snapshot.data?.language case final language?)
+                  PopupMenuItem(
+                    child: const Text('Week ahead'),
+                    onTap: () => _open((_) => ForecastScreen(
+                          guard: widget.guard,
+                          language: language,
+                        )),
+                  ),
+                PopupMenuItem(
+                  child: const Text('Settings'),
+                  onTap: () => _open(widget.buildSettings),
+                ),
+                PopupMenuItem(
+                  child: const Text('Controls probe'),
+                  onTap: () => _open(widget.buildProbe),
+                ),
+              ],
+            ),
+          ],
+        ),
+        body: _buildBody(snapshot),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: () => _open((_) => ImportScreen(library: widget.library)),
+          icon: const Icon(Icons.folder_open),
+          label: const Text('Import'),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(AsyncSnapshot<_HomeData> snapshot) {
+    if (snapshot.hasError) {
+      return Center(child: Text('Couldn\'t load decks: ${snapshot.error}'));
+    }
+    final data = snapshot.data;
+    if (data == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final language = data.language;
+    if (language == null) {
+      return const Center(child: Text('No decks yet. Tap Import.'));
+    }
+    final dueAll = data.dueAll;
+    return ListView(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: FilledButton.icon(
+            icon: const Icon(Icons.replay_circle_filled_outlined),
+            label: Text(
+              dueAll == 0
+                  ? 'Nothing to review right now'
+                  : 'Review · $dueAll due',
+            ),
+            onPressed: dueAll == 0
+                ? null
+                : () => _start(
+                    SessionPlan.review(
+                      language: language,
+                      title: languageName(language),
+                    ),
+                  ),
           ),
-        ],
-      ),
-      body: FutureBuilder<_HomeData>(
-        future: _data,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Center(child: Text('Couldn\'t load decks: ${snapshot.error}'));
-          }
-          final data = snapshot.data;
-          if (data == null) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          final (decks, perDeck, dueAll) = data;
-          if (decks.isEmpty) {
-            return const Center(child: Text('No decks yet. Tap Import.'));
-          }
-          return ListView(
-            children: [
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: FilledButton.icon(
-                  icon: const Icon(Icons.replay_circle_filled_outlined),
-                  label: Text(dueAll == 0
-                      ? 'Nothing to review right now'
-                      : 'Review · $dueAll due'),
-                  onPressed: dueAll == 0
-                      ? null
-                      : () => _start(
-                          const SessionPlan.review(title: 'All decks')),
-                ),
+        ),
+        for (final deck in data.decks)
+          _DeckTile(
+            deck: deck,
+            counts: data.perDeck[deck.id]!,
+            onOpen: () => _open(
+              (_) => DeckScreen(
+                library: widget.library,
+                queues: widget.queues,
+                guard: widget.guard,
+                settings: widget.settings,
+                deck: deck,
+                buildButtons: widget.buildButtons,
+                buildSession: widget.buildSession,
               ),
-              for (final deck in decks)
-                _DeckTile(
-                  deck: deck,
-                  counts: perDeck[deck.id]!,
-                  onOpen: () => _open((_) => DeckScreen(
-                        library: widget.library,
-                        queues: widget.queues,
-                        guard: widget.guard,
-                        settings: widget.settings,
-                        deck: deck,
-                        buildButtons: widget.buildButtons,
-                        buildSession: widget.buildSession,
-                      )),
-                  onLearn: () => _start(
-                      SessionPlan.learn(deckId: deck.id, title: deck.name)),
-                ),
-            ],
-          );
-        },
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _open((_) => ImportScreen(library: widget.library)),
-        icon: const Icon(Icons.folder_open),
-        label: const Text('Import'),
+            ),
+            onLearn: () =>
+                _start(SessionPlan.learn(
+                  deckId: deck.id,
+                  language: baseLanguage(deck.languageCode),
+                  title: deck.name,
+                )),
+          ),
+      ],
+    );
+  }
+}
+
+/// The title: the language being shown, e.g. "French ▾". Tapping it lists
+/// every language you have decks for.
+class _LanguageSwitcher extends StatelessWidget {
+  const _LanguageSwitcher({
+    required this.languages,
+    required this.current,
+    required this.onSelected,
+  });
+
+  /// {base language: number of decks}.
+  final Map<String, int> languages;
+  final String current;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: 'Choose language',
+      onSelected: onSelected,
+      itemBuilder: (_) => [
+        for (final MapEntry(key: language, value: decks) in languages.entries)
+          PopupMenuItem(
+            value: language,
+            child: Text(
+              '${languageName(language)} · '
+              '$decks deck${decks == 1 ? '' : 's'}',
+            ),
+          ),
+      ],
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(languageName(current)),
+          const Icon(Icons.arrow_drop_down),
+        ],
       ),
     );
   }
@@ -198,7 +321,10 @@ class _DeckTile extends StatelessWidget {
     final cards = '${deck.cardCount} card${deck.cardCount == 1 ? '' : 's'}';
     return ListTile(
       title: Text(deck.name),
-      subtitle: Text('${deck.languageCode} · $cards · $due due'),
+      subtitle: Text(
+        '${deck.languageCode} · $cards · $due due'
+        '${deck.inReviewAll ? '' : ' · not in Review'}',
+      ),
       onTap: onOpen,
       trailing: FilledButton.tonal(
         onPressed: toLearn == 0 ? null : onLearn,

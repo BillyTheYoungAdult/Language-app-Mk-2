@@ -15,7 +15,8 @@ import 'models.dart';
 ///
 /// 1: decks, cards, reviews (step 2).
 /// 2: FSRS columns on cards, and a settings table (step 5).
-const schemaVersion = 2;
+/// 3: decks.in_review_all, to leave a deck out of "Review".
+const schemaVersion = 3;
 
 /// Opens (creating or upgrading if needed) the app's database.
 ///
@@ -41,12 +42,14 @@ Future<Database> openAppDatabase({
       onCreate: (db, version) async {
         await createSchemaVersion1(db);
         await _upgradeToVersion2(db);
+        await _upgradeToVersion3(db);
       },
       // An existing database from an older app version: apply each step it
       // hasn't had yet. sqflite runs this inside a transaction, so a failed
       // upgrade leaves the old database untouched.
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToVersion2(db);
+        if (oldVersion < 3) await _upgradeToVersion3(db);
       },
     ),
   );
@@ -109,6 +112,11 @@ Future<void> _upgradeToVersion2(Database db) async {
       'CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   await _rebuildSchedulesFromReviews(db);
 }
+
+/// Whether a deck is part of "Review" (1) or left out of it (0). Existing
+/// decks start included.
+Future<void> _upgradeToVersion3(Database db) => db.execute(
+    'ALTER TABLE decks ADD COLUMN in_review_all INTEGER NOT NULL DEFAULT 1');
 
 /// Replays every logged review through FSRS, in order, to work out each
 /// card's schedule. This is why CLAUDE.md says to log every review from day

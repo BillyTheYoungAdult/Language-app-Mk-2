@@ -46,6 +46,13 @@ void main() {
     );
   });
 
+  test('chart day labels', () {
+    // 1 October 2026 is a Thursday.
+    expect([for (var d = 0; d < 4; d++) dayLabel(d, now)],
+        ['Today', 'Tomorrow', 'Sat 3', 'Sun 4']);
+    expect(dayLabel(6, now), 'Wed 7');
+  });
+
   test('startOfDay is local midnight', () {
     expect(startOfDay(DateTime(2026, 10, 1, 23, 30)), DateTime(2026, 10, 1));
   });

@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 
+import '../data/models.dart';
 import '../data/settings.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -43,6 +44,28 @@ class SettingsScreen extends StatelessWidget {
               min: 1,
               max: 50,
               onChanged: settings.setCardsPerSession,
+            ),
+            SwitchListTile(
+              title: const Text('Continuous review'),
+              subtitle: const Text(
+                  'Review plays everything that\'s due in one go, until it\'s '
+                  'done or you stop. Off: a session\'s worth at a time.'),
+              value: settings.continuousReview,
+              onChanged: settings.setContinuousReview,
+            ),
+            ListTile(
+              title: const Text('Review order'),
+              subtitle: const Text('Which due cards come first'),
+              trailing: DropdownButton<ReviewOrder>(
+                value: settings.reviewOrder,
+                onChanged: (order) {
+                  if (order != null) settings.setReviewOrder(order);
+                },
+                items: [
+                  for (final order in ReviewOrder.values)
+                    DropdownMenuItem(value: order, child: Text(order.label)),
+                ],
+              ),
             ),
             SwitchListTile(
               title: const Text('Auto-play the answer'),

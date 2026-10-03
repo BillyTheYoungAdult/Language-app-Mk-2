@@ -127,34 +127,76 @@ class CardStore {
             where: 'id = ?', whereArgs: [cardId]);
       });
 
-  /// The SQL condition (and its arguments) for "due at [now]", optionally
-  /// limited to one deck. Shared by [dueCards] and [countDue].
-  (String, List<Object>) _dueWhere(int? deckId, DateTime now) => (
-        'fsrs_due IS NOT NULL AND fsrs_due <= ?'
-            '${deckId == null ? '' : ' AND deck_id = ?'}',
-        // `?deckId` adds deckId to the list only if it isn't null.
-        [toDbTime(now), ?deckId],
-      );
+  /// The SQL condition (and its arguments) for "due at [now]" over
+  /// `cards c JOIN decks d`. Shared by [dueCards] and [countDue].
+  ///
+  /// With [deckId]: that deck only. Without: the home screen's "Review" set,
+  /// meaning every deck included in Review, in [language] if given (a base
+  /// language such as `fr`, which also matches `fr-FR`, `fr-CA`, ...).
+  (String, List<Object>) _dueWhere({
+    int? deckId,
+    String? language,
+    required DateTime now,
+  }) {
+    final where = ['c.fsrs_due IS NOT NULL', 'c.fsrs_due <= ?'];
+    final args = <Object>[toDbTime(now)];
+    if (deckId != null) {
+      where.add('c.deck_id = ?');
+      args.add(deckId);
+    } else {
+      where.add('d.in_review_all = 1');
+      if (language != null) {
+        where.add('(lower(d.language_code) = ? OR lower(d.language_code) LIKE ?)');
+        args.addAll([language.toLowerCase(), '${language.toLowerCase()}-%']);
+      }
+    }
+    return (where.join(' AND '), args);
+  }
 
-  /// Cards already seen whose review is due at [now], most overdue first.
-  /// All decks when [deckId] is null.
+  /// Cards already seen whose review is due at [now], in [order]. See
+  /// [_dueWhere] for which decks are covered.
   Future<List<VocabCard>> dueCards({
     int? deckId,
+    String? language,
     required DateTime now,
+    ReviewOrder order = ReviewOrder.mostOverdue,
     int? limit,
   }) async {
-    final (where, args) = _dueWhere(deckId, now);
-    final rows = await _db.query('cards',
-        where: where, whereArgs: args, orderBy: 'fsrs_due, id', limit: limit);
+    final (where, args) =
+        _dueWhere(deckId: deckId, language: language, now: now);
+    final orderBy = switch (order) {
+      ReviewOrder.mostOverdue => 'c.fsrs_due, c.id',
+      // SQLite picks a fresh random order each time.
+      ReviewOrder.shuffled => 'RANDOM()',
+      // FSRS difficulty runs from 1 (easy) to 10 (hard).
+      ReviewOrder.hardestFirst => 'c.fsrs_difficulty DESC, c.fsrs_due, c.id',
+    };
+    final rows = await _db.rawQuery(
+        'SELECT c.* FROM cards c JOIN decks d ON d.id = c.deck_id '
+        'WHERE $where ORDER BY $orderBy'
+        '${limit == null ? '' : ' LIMIT $limit'}',
+        args);
     return rows.map(VocabCard.fromRow).toList();
   }
 
-  Future<int> countDue({int? deckId, required DateTime now}) async {
-    final (where, args) = _dueWhere(deckId, now);
+  Future<int> countDue({
+    int? deckId,
+    String? language,
+    required DateTime now,
+  }) async {
+    final (where, args) =
+        _dueWhere(deckId: deckId, language: language, now: now);
     final rows = await _db.rawQuery(
-        'SELECT COUNT(*) AS n FROM cards WHERE $where', args);
+        'SELECT COUNT(*) AS n FROM cards c JOIN decks d ON d.id = c.deck_id '
+        'WHERE $where',
+        args);
     return rows.single['n'] as int;
   }
+
+  /// Includes a deck in, or leaves it out of, the home screen's "Review".
+  Future<void> setDeckInReviewAll(int deckId, bool included) => _db.update(
+      'decks', {'in_review_all': included ? 1 : 0},
+      where: 'id = ?', whereArgs: [deckId]);
 
   /// Up to [limit] never-graded cards from a deck, in import order.
   Future<List<VocabCard>> newCards({
@@ -178,13 +220,21 @@ class CardStore {
     return rows.single['n'] as int;
   }
 
-  /// The due times of every scheduled card (all decks) due before [until],
-  /// for the workload forecast.
-  Future<List<DateTime>> dueTimesBefore(DateTime until) async {
-    final rows = await _db.query('cards',
-        columns: ['fsrs_due'],
-        where: 'fsrs_due IS NOT NULL AND fsrs_due < ?',
-        whereArgs: [toDbTime(until)]);
+  /// For the workload forecast: the due times of scheduled cards due before
+  /// [until], in decks included in Review, in [language] (a base language
+  /// such as `fr`). Decks left out of Review don't count: if you've retired
+  /// a deck, its cards aren't part of your workload.
+  Future<List<DateTime>> dueTimesBefore(
+    DateTime until, {
+    required String language,
+  }) async {
+    final base = language.toLowerCase();
+    final rows = await _db.rawQuery('''
+      SELECT c.fsrs_due FROM cards c JOIN decks d ON d.id = c.deck_id
+      WHERE c.fsrs_due IS NOT NULL AND c.fsrs_due < ?
+        AND d.in_review_all = 1
+        AND (lower(d.language_code) = ? OR lower(d.language_code) LIKE ?)''',
+        [toDbTime(until), base, '$base-%']);
     return [for (final row in rows) DateTime.parse(row['fsrs_due'] as String)];
   }
 
@@ -202,20 +252,23 @@ class CardStore {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
 
-  /// The most recent rating of each reviewed card in a deck, as
-  /// {card id: rating}. Cards never reviewed are left out.
-  Future<Map<int, int>> lastRatings(int deckId) async {
-    // For each card, pick the review with the latest time (the highest id
-    // breaks ties, e.g. two reviews within the same millisecond).
+  /// Every rating of every reviewed card in a deck, oldest first, as
+  /// {card id: [rating, rating, ...]}, for the history strip. Cards never
+  /// reviewed are left out.
+  Future<Map<int, List<int>>> reviewHistory(int deckId) async {
     final rows = await _db.rawQuery('''
       SELECT r.card_id, r.rating
       FROM reviews r JOIN cards c ON c.id = r.card_id
       WHERE c.deck_id = ?
-        AND r.id = (SELECT r2.id FROM reviews r2
-                    WHERE r2.card_id = r.card_id
-                    ORDER BY r2.reviewed_at DESC, r2.id DESC LIMIT 1)''',
-        [deckId]);
-    return {for (final row in rows) row['card_id'] as int: row['rating'] as int};
+      ORDER BY r.card_id, r.reviewed_at, r.id''', [deckId]);
+    final history = <int, List<int>>{};
+    for (final row in rows) {
+      // putIfAbsent is like Python's dict.setdefault.
+      history
+          .putIfAbsent(row['card_id'] as int, () => [])
+          .add(row['rating'] as int);
+    }
+    return history;
   }
 
   /// Deletes a deck. Its cards and their reviews go with it (ON DELETE

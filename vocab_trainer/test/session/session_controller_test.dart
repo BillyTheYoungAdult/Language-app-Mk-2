@@ -400,6 +400,43 @@ void main() {
     expect(c.phase, SessionPhase.yourTurn);
   });
 
+  group('end-of-session counts', () {
+    test('new words learned count once, even if they come back', () async {
+      final c = await atAnswerPlayed();
+      await c.handle(wrong); // Card 1 (new): comes back.
+      await playAndGrade(c, correct); // Card 2 (new).
+      await playAndGrade(c, correct); // Card 1 again.
+
+      expect(c.phase, SessionPhase.finished);
+      expect(c.learnedCount, 2);
+      expect(c.reviewedCount, 0);
+      expect((c.correctCount, c.wrongCount), (2, 1)); // 3 answers.
+    });
+
+    test('cards seen before count as reviewed', () async {
+      final seen = card(1).withSchedule(CardSchedule(
+        state: 2,
+        step: null,
+        stability: 5,
+        difficulty: 5,
+        due: now,
+        lastReview: now.subtract(const Duration(days: 5)),
+      ));
+      final c = SessionController(
+        queue: SessionQueue([seen], clock: () => now),
+        audio: audio,
+        recorder: recorder,
+        resolvePath: (relative) => relative,
+        clock: () => now,
+      );
+      await c.start();
+      await playAndGrade(c, correct);
+
+      expect(c.reviewedCount, 1);
+      expect(c.learnedCount, 0);
+    });
+  });
+
   group('audio that can\'t be played', () {
     test('a broken prompt skips the card without grading it', () async {
       audio.broken.add('p1');

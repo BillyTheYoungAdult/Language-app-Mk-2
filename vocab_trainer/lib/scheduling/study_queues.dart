@@ -1,10 +1,12 @@
 // Builds the batch of cards a session will play, before it starts.
 //
-//   Review: cards already seen that are due now, most overdue first. One
-//           deck, or all decks.
+//   Review: cards already seen that are due now, in the "review order"
+//           setting. One deck, or the home screen's Review: every deck in
+//           the chosen language that's included in Review.
 //   Learn:  never-seen cards from one deck, in import order.
 //
-// Either way, at most "cards per session" (a setting) at a time.
+// At most "cards per session" (a setting) at a time, except Review in
+// continuous mode, which takes everything due.
 
 import '../data/card_store.dart';
 import '../data/models.dart';
@@ -12,18 +14,33 @@ import '../data/settings.dart';
 
 enum SessionKind { learn, review }
 
-/// What a session is for: which kind, which deck (null = all decks for a
-/// review), and the title to show.
+/// What a session is for: which kind, which deck or language, and the title
+/// to show.
 class SessionPlan {
-  const SessionPlan.review({this.deckId, required this.title})
+  /// Review one deck ([deckId]), or the home screen's Review: every included
+  /// deck in [language] (a base language such as `fr`).
+  const SessionPlan.review({this.deckId, this.language, required this.title})
       : kind = SessionKind.review;
 
-  const SessionPlan.learn({required int this.deckId, required this.title})
-      : kind = SessionKind.learn;
+  /// Learn one deck. [language] is the deck's base language, for the
+  /// workload warning.
+  const SessionPlan.learn({
+    required int this.deckId,
+    required String this.language,
+    required this.title,
+  }) : kind = SessionKind.learn;
 
   final SessionKind kind;
   final int? deckId;
+
+  /// A base language such as `fr`. For a Review without a deck, which
+  /// language's decks to cover; for Learn, the deck's language.
+  final String? language;
   final String title;
+
+  /// The home screen's Review over a whole language, rather than one deck.
+  /// These count towards the continuous-mode offer.
+  bool get isReviewAll => kind == SessionKind.review && deckId == null;
 }
 
 class StudyQueues {
@@ -41,8 +58,12 @@ class StudyQueues {
   Future<List<VocabCard>> batchFor(SessionPlan plan) => switch (plan.kind) {
         SessionKind.review => _store.dueCards(
             deckId: plan.deckId,
+            language: plan.language,
             now: _clock(),
-            limit: _settings.cardsPerSession,
+            order: _settings.reviewOrder,
+            limit: _settings.continuousReview
+                ? null // Continuous mode: everything due.
+                : _settings.cardsPerSession,
           ),
         SessionKind.learn => _store.newCards(
             deckId: plan.deckId!,
@@ -50,16 +71,18 @@ class StudyQueues {
           ),
       };
 
-  /// How many cards are due for review (one deck, or all when null).
-  Future<int> dueCount({int? deckId}) =>
-      _store.countDue(deckId: deckId, now: _clock());
+  /// How many cards are due for review: one deck, or (without [deckId]) the
+  /// included decks in [language].
+  Future<int> dueCount({int? deckId, String? language}) =>
+      _store.countDue(deckId: deckId, language: language, now: _clock());
 
   /// How many cards in a deck haven't been learned yet.
   Future<int> newCount(int deckId) => _store.countNew(deckId);
 
   /// How many cards [plan] still has to offer (for "N more" buttons).
   Future<int> remainingFor(SessionPlan plan) => switch (plan.kind) {
-        SessionKind.review => dueCount(deckId: plan.deckId),
+        SessionKind.review =>
+          dueCount(deckId: plan.deckId, language: plan.language),
         SessionKind.learn => newCount(plan.deckId!),
       };
 }

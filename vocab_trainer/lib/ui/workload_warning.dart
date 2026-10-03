@@ -24,25 +24,41 @@ class WorkloadGuard {
   /// How many days the forecast covers: today plus the next three.
   static const days = 4;
 
-  /// The warning to show right now, or null if there's nothing to warn about
-  /// (or the warning is switched off).
-  Future<String?> pendingWarning() async {
-    if (!_settings.workloadWarning) return null;
+  /// Reviews due on each of the next [days] days in [language] (a base
+  /// language such as `fr`), starting with today. Decks left out of Review
+  /// don't count. Also used by the week-ahead chart.
+  Future<WorkloadForecast> forecast({
+    required String language,
+    int days = WorkloadGuard.days,
+  }) async {
     final now = _clock();
     final today = startOfDay(now);
     // Midnight after the last forecast day. Built from the date (not by
-    // adding 96 hours) so clock changes can't shift it.
+    // adding hours) so clock changes can't shift it.
     final until = DateTime(today.year, today.month, today.day + days);
-    final forecast = WorkloadForecast.fromDueTimes(
-        await _store.dueTimesBefore(until), now,
+    return WorkloadForecast.fromDueTimes(
+        await _store.dueTimesBefore(until, language: language), now,
         days: days);
-    return forecast.warningMessage(_settings.warningThreshold);
   }
 
-  /// Shows the warning if it applies. Returns true to go ahead with learning
-  /// (including when there was nothing to warn about), false to hold off.
-  Future<bool> confirm(BuildContext context) async {
-    final message = await pendingWarning();
+  /// The warning to show before learning more [language], or null if
+  /// there's nothing to warn about (or the warning is switched off).
+  Future<String?> pendingWarning({required String language}) async {
+    if (!_settings.workloadWarning) return null;
+    return (await forecast(language: language))
+        .warningMessage(_settings.warningThreshold);
+  }
+
+  /// The threshold, for the chart to mark busy days.
+  int get threshold => _settings.warningThreshold;
+
+  DateTime now() => _clock();
+
+  /// Shows the warning if it applies to learning more [language]. Returns
+  /// true to go ahead with learning (including when there was nothing to
+  /// warn about), false to hold off.
+  Future<bool> confirm(BuildContext context, {required String language}) async {
+    final message = await pendingWarning(language: language);
     if (message == null) return true;
     if (!context.mounted) return false;
     final choice = await showDialog<_Choice>(

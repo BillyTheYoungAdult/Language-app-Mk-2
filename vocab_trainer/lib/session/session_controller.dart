@@ -107,6 +107,11 @@ class SessionController extends ChangeNotifier {
   int _wrongCount = 0;
   int _skippedCount = 0;
 
+  /// Cards graded this session that were new (never graded before), and
+  /// ones that weren't. Sets, so a card that comes back counts once.
+  final _learnedIds = <int>{};
+  final _reviewedIds = <int>{};
+
   SessionPhase get phase => _phase;
 
   /// How many cards have been started so far, counting a returning card each
@@ -136,6 +141,14 @@ class SessionController extends ChangeNotifier {
   /// file). Nothing is graded for them. The screen shows a note each time
   /// this goes up.
   int get skippedCount => _skippedCount;
+
+  /// New words learned this session: never-seen cards that got a grade
+  /// (right or wrong), each counted once.
+  int get learnedCount => _learnedIds.length;
+
+  /// Words reviewed this session: already-seen cards that got a grade, each
+  /// counted once.
+  int get reviewedCount => _reviewedIds.difference(_learnedIds).length;
 
   /// Starts the session with the first card's prompt.
   Future<void> start() => _nextCard();
@@ -194,6 +207,9 @@ class SessionController extends ChangeNotifier {
     } else {
       _correctCount++;
     }
+    // A new card that comes back later in the session isn't new any more,
+    // but it was learned this session, so it stays in _learnedIds only.
+    (card.isNew ? _learnedIds : _reviewedIds).add(card.id);
     try {
       final updated = await _recorder.record(card, grade, _clock());
       _queue.graded(updated); // It may come back later this session.

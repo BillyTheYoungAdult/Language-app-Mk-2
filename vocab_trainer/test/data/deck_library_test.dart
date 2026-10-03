@@ -127,7 +127,7 @@ void main() {
     expect(import(), throwsA(isA<ImportException>()));
   });
 
-  test('lastRatings gives each card its most recent rating', () async {
+  test('reviewHistory gives each card its ratings, oldest first', () async {
     write('deck.csv', 'prompt_file,answer_file\n'
         'hello.mp3,bonjour.mp3\n'
         'cat.mp3,chat.mp3\n');
@@ -138,19 +138,22 @@ void main() {
     final [first, second] = await library.store.cardsInDeck(deckId);
     final store = library.store;
 
-    await store.insertReview(
-        cardId: first.id,
-        rating: 1,
-        reviewedAt: DateTime.utc(2026, 10, 1, 9),
-        inputMethod: 'button');
+    // Logged out of order, to check they come back sorted by time.
     await store.insertReview(
         cardId: first.id,
         rating: 3,
         reviewedAt: DateTime.utc(2026, 10, 1, 10),
         inputMethod: 'button');
+    await store.insertReview(
+        cardId: first.id,
+        rating: 1,
+        reviewedAt: DateTime.utc(2026, 10, 1, 9),
+        inputMethod: 'button');
 
     // The second card was never reviewed, so it is left out.
-    expect(await store.lastRatings(deckId), {first.id: 3});
+    expect(await store.reviewHistory(deckId), {
+      first.id: [1, 3],
+    });
     expect(second.id, isNot(first.id));
   });
 

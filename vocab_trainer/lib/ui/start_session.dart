@@ -14,8 +14,9 @@ typedef SessionBuilder = Widget Function(
     SessionPlan plan, List<VocabCard> cards);
 
 /// Shows the buttons intro (first two sessions), checks the workload warning
-/// (Learn only), fetches the first batch and opens the session. Does nothing
-/// if there are no cards or you hold off.
+/// (Learn only), offers continuous mode (3rd Review in a row), fetches the
+/// first batch and opens the session. Does nothing if there are no cards or
+/// you hold off.
 Future<void> startSession(
   BuildContext context, {
   required SessionPlan plan,
@@ -29,7 +30,14 @@ Future<void> startSession(
     await _showButtonsIntro(context, buildButtons);
     if (!context.mounted) return;
   }
-  if (plan.kind == SessionKind.learn && !await guard.confirm(context)) return;
+  if (plan.kind == SessionKind.learn &&
+      !await guard.confirm(context, language: plan.language!)) {
+    return;
+  }
+  if (settings.noteSessionStart(isReviewAll: plan.isReviewAll) &&
+      context.mounted) {
+    await offerContinuousMode(context, settings);
+  }
   final cards = await queues.batchFor(plan);
   if (cards.isEmpty || !context.mounted) return;
   await settings.recordSessionStart();
@@ -37,6 +45,40 @@ Future<void> startSession(
   await Navigator.of(context).push(MaterialPageRoute<void>(
     builder: (_) => buildSession(plan, cards),
   ));
+}
+
+/// On the 3rd Review in a row: offer continuous mode. "Yes" turns it on, so
+/// the session about to start already takes everything due. "No thanks"
+/// means no more asking until the app is next opened.
+Future<void> offerContinuousMode(
+    BuildContext context, Settings settings) async {
+  final yes = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Try continuous mode?'),
+      content: const Text(
+          'That\'s three Review sessions in a row. In continuous mode, '
+          'Review plays everything that\'s due in one go, until it\'s done or '
+          'you stop (your progress is saved after every card). You can turn '
+          'it off again in Settings.'),
+      actionsOverflowDirection: VerticalDirection.down,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('No thanks'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Yes, turn it on'),
+        ),
+      ],
+    ),
+  );
+  if (yes == true) {
+    await settings.setContinuousReview(true);
+  } else {
+    settings.declineContinuousOffer();
+  }
 }
 
 /// Before the first two sessions: explain the default buttons and offer

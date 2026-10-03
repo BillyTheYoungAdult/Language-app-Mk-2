@@ -23,7 +23,8 @@ void main() {
 
   tearDown(() => temp.delete(recursive: true));
 
-  test('version 1 → 2 adds scheduling and rebuilds it from the reviews',
+  test('version 1 → 3 adds scheduling (rebuilt from the reviews) and Review '
+      'inclusion',
       () async {
     // Build an old, version-1 database with two cards; one has two reviews.
     final old = await databaseFactoryFfi.openDatabase(path,
@@ -70,6 +71,8 @@ void main() {
     expect(schedule.due.isAfter(DateTime.utc(2026, 10, 1)), isTrue);
     expect(cards[untouched]!.isNew, isTrue);
     expect(await store.getSetting('anything'), isNull); // Table exists.
+    // Version 3: existing decks start included in Review.
+    expect((await store.decks()).single.inReviewAll, isTrue);
     expect(await db.getVersion(), schemaVersion);
     await db.close();
   });

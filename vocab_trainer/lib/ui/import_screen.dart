@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 
 import '../data/deck_library.dart';
+import '../data/languages.dart';
 import '../import/card_source.dart';
 import '../import/folder_card_source.dart';
 import '../import/saf_folder.dart';
@@ -33,16 +34,39 @@ class _ImportScreenState extends State<ImportScreen> {
   static final _languagePattern =
       RegExp(r'^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$');
 
+  /// The language code from the picker's text: an entry from the list
+  /// ("French (fr-FR)" → fr-FR), or a code typed in by hand. Null if it's
+  /// neither.
+  String? get _languageCode {
+    final text = _language.text.trim();
+    for (final option in commonLanguages) {
+      if (option.label == text) return option.code;
+    }
+    return _languagePattern.hasMatch(text) ? text : null;
+  }
+
   bool get _canImport =>
       !_busy &&
       _folder != null &&
       _name.text.trim().isNotEmpty &&
-      _languagePattern.hasMatch(_language.text.trim());
+      _languageCode != null;
+
+  @override
+  void initState() {
+    super.initState();
+    // Redraw whenever the language text changes (typed or picked), so the
+    // Import button enables and disables as it should.
+    _language.addListener(_redraw);
+  }
+
+  void _redraw() => setState(() {});
 
   @override
   void dispose() {
     _name.dispose();
-    _language.dispose();
+    _language
+      ..removeListener(_redraw)
+      ..dispose();
     super.dispose();
   }
 
@@ -53,6 +77,12 @@ class _ImportScreenState extends State<ImportScreen> {
       _folder = folder;
       _error = null;
       if (_name.text.trim().isEmpty) _name.text = folder.name;
+      // Guess the language from the folder's name ("French basics" →
+      // French), unless one's already been chosen.
+      if (_language.text.trim().isEmpty) {
+        final guess = suggestLanguage(folder.name);
+        if (guess != null) _language.text = guess.label;
+      }
     });
   }
 
@@ -66,7 +96,7 @@ class _ImportScreenState extends State<ImportScreen> {
       // as a deck yet.
       final prepared = await widget.library.prepareImport(
         name: _name.text.trim(),
-        languageCode: _language.text.trim(),
+        languageCode: _languageCode!,
         source: FolderCardSource(_folder!),
       );
       if (!mounted) return;
@@ -165,13 +195,21 @@ class _ImportScreenState extends State<ImportScreen> {
           // Redraw so the Import button enables/disables as you type.
           onChanged: (_) => setState(() {}),
         ),
-        TextField(
+        const SizedBox(height: 12),
+        // A text box with a filtered list underneath: type "fre" and French
+        // appears; or type any code (e.g. "gd-GB") that isn't listed.
+        DropdownMenu<LanguageOption>(
           controller: _language,
-          decoration: const InputDecoration(
-            labelText: 'Language code',
-            hintText: 'e.g. fr-FR',
-          ),
-          onChanged: (_) => setState(() {}),
+          label: const Text('Language'),
+          helperText: 'Pick from the list, or type a code such as fr-FR',
+          expandedInsets: EdgeInsets.zero, // Full width.
+          enableFilter: true,
+          requestFocusOnTap: true,
+          menuHeight: 300,
+          dropdownMenuEntries: [
+            for (final option in commonLanguages)
+              DropdownMenuEntry(value: option, label: option.label),
+          ],
         ),
         const SizedBox(height: 16),
         FilledButton(
