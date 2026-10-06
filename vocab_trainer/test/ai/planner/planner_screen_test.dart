@@ -1,7 +1,8 @@
 // Drives the course planner screen like a finger would, against a fake
 // Claude, on the Jelly Star's small screen with large text: chat, Create
 // overview, Accept, then Claude writes each deck (stage 2) and a deck's
-// words can be seen and dropped.
+// words can be seen and dropped, then Generate all makes the audio and the
+// course is added to Home (stage 3).
 
 import 'dart:convert';
 import 'dart:io';
@@ -14,7 +15,10 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:vocab_trainer/add_ons/add_on.dart';
 import 'package:vocab_trainer/ai/ai_settings.dart';
+import 'package:vocab_trainer/ai/audio_maker.dart';
+import 'package:vocab_trainer/ai/azure_speech.dart';
 import 'package:vocab_trainer/ai/claude_api.dart';
+import 'package:vocab_trainer/ai/planner/course_audio.dart';
 import 'package:vocab_trainer/ai/planner/course_writer.dart';
 import 'package:vocab_trainer/ai/planner/deck_writer.dart';
 import 'package:vocab_trainer/ai/planner/planner_client.dart';
@@ -120,6 +124,29 @@ void main() {
       library: library,
       settings: aiSettings,
     );
+    // A fake Azure: two voices, and every clip is the same three bytes.
+    final azure = AzureSpeech(
+      key: 'k',
+      region: 'uksouth',
+      client: MockClient((r) async {
+        if (r.url.path.endsWith('/voices/list')) {
+          return http.Response(
+            jsonEncode([
+              {'ShortName': 'es-ES-ElviraNeural', 'Locale': 'es-ES'},
+              {'ShortName': 'en-GB-SoniaNeural', 'Locale': 'en-GB'},
+            ]),
+            200,
+          );
+        }
+        return http.Response.bytes([1, 2, 3], 200);
+      }),
+    );
+    final audio = CourseAudio(
+      store: store,
+      maker: AudioMaker(azure, library),
+      settings: aiSettings,
+    );
+    var homeChanged = 0;
 
     /// Lets real time pass (for the database) and draws a few frames. Not
     /// pumpAndSettle: while Claude is "thinking", the progress bar moves
@@ -150,7 +177,9 @@ void main() {
           store: store,
           client: client,
           writer: writer,
+          audio: audio,
           library: library,
+          onHomeChanged: () => homeChanged++,
         ),
       ),
     );
@@ -189,23 +218,88 @@ void main() {
     // Accept: the course view, and Claude writes both decks in turn.
     await tester.tap(find.text('Accept'));
     await settleUntil(
-      () => find.text('3 words in 2 decks').evaluate().isNotEmpty,
+      () =>
+          find.text('3 words in 2 decks · 0 with audio').evaluate().isNotEmpty,
     );
     expect(find.text('Accept'), findsNothing);
     final course = (await tester.runAsync(store.latestCourse))!;
     expect(course.status, CourseStatus.accepted);
-    expect(find.text('2 words · about 40 planned'), findsOneWidget);
+    // Let the "Course accepted" message go: it covers the bottom of the
+    // screen for a few seconds.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    // The course view starts at the top; the decks are further down.
+    expect(find.text('Generate all'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('2. Eating out'), 100);
+    expect(find.text('2 words'), findsOneWidget);
     // "Gracias" was already in the first deck, so it was left out.
-    expect(find.text('1 word · about 60 planned'), findsOneWidget);
+    expect(find.text('1 word'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // Tap the second deck: its words, the duplicate noted, ✕ to drop one.
+    // (Scrolled fully into view first: it was only peeking out above the
+    // chat bar.)
+    await tester.ensureVisible(find.text('2. Eating out'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('2. Eating out'));
     await settleUntil(() => find.text('la cuenta').evaluate().isNotEmpty);
     expect(find.textContaining('1 already in your collection'), findsOneWidget);
     await tester.tap(find.byTooltip('Drop this one'));
     await settleUntil(() => find.text('la cuenta').evaluate().isEmpty);
     expect(tester.takeException(), isNull);
+
+    // Back to the course: Generate all asks first, with the estimate, then
+    // makes the first deck's audio (the second now has no words, so it
+    // can't have any).
+    await tester.pageBack();
+    await settle();
+    // The course view's list (the one to scroll from here on).
+    final courseList = find.descendant(
+      of: find.byKey(const ValueKey('course')),
+      matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(
+      find.text('Generate all'),
+      -100,
+      scrollable: courseList,
+    );
+    await tester.tap(find.text('Generate all'));
+    await settle();
+    expect(find.text('Make the audio for every deck?'), findsOneWidget);
+    expect(find.textContaining('1 deck, 2 cards'), findsOneWidget);
+    await tester.tap(find.text('Make the audio'));
+    await settleUntil(
+      () => find.textContaining('· 1 with audio').evaluate().isNotEmpty,
+    );
+    await tester.scrollUntilVisible(
+      find.text('2 words · ready'),
+      100,
+      scrollable: courseList,
+    );
+    final decks = await tester.runAsync(() => store.courseDecks(course.id));
+    expect(decks![0].status, DeckStatus.ready);
+    expect(decks[0].deckId, isNotNull);
+    final real = await tester.runAsync(
+      () => library.store.cardsInDeck(decks[0].deckId!),
+    );
+    expect([for (final c in real!) c.answerText], ['hola', 'gracias']);
+    expect(tester.takeException(), isNull);
+
+    // Add to Home screen.
+    await tester.scrollUntilVisible(
+      find.text('Add to Home screen'),
+      -100,
+      scrollable: courseList,
+    );
+    await tester.tap(find.text('Add to Home screen'));
+    await settleUntil(
+      () => find.text('On your Home screen').evaluate().isNotEmpty,
+    );
+    expect(homeChanged, 1);
+    expect(
+      (await tester.runAsync(() => store.course(course.id)))!.onHome,
+      isTrue,
+    );
 
     // Let the snack bar's timer finish before the test ends.
     await tester.pump(const Duration(seconds: 5));

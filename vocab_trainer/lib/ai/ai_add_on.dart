@@ -4,6 +4,7 @@
 //
 //   Home screen      "Create with AI" (create_screen.dart)
 //   Navigation bar   "Course planner" (planner/planner_screen.dart)
+//   Home screen      courses as deck groups, once added to Home
 //   Settings         "AI features" (ai_settings_section.dart)
 //   Sessions         the pronunciation grader (pronunciation_grader.dart)
 //   Buttons          "Done speaking" can be given a button
@@ -16,11 +17,15 @@ import '../session/session_controller.dart';
 import 'ai_keys.dart';
 import 'ai_settings.dart';
 import 'ai_settings_section.dart';
+import 'audio_maker.dart';
 import 'azure_speech.dart';
+import 'background_work.dart';
 import 'claude_api.dart';
 import 'claude_client.dart';
 import 'create_screen.dart';
 import 'microphone.dart';
+import 'planner/course_audio.dart';
+import 'planner/course_overview.dart';
 import 'planner/course_writer.dart';
 import 'planner/deck_writer.dart';
 import 'planner/planner_client.dart';
@@ -33,12 +38,18 @@ class AiAddOn extends AddOn {
   late final AiSettings _settings;
   late final PlannerStore _planner;
   late final CourseWriter _courseWriter;
+  late final CourseAudio _courseAudio;
   final Microphone _mic = PhoneMicrophone();
+
+  /// Bumped when Home needs to reload (a course deck's audio is made, a
+  /// course added to Home).
+  final _homeChanges = ValueNotifier(0);
 
   /// Null when ai_keys.json has no key for them.
   ClaudeClient? _claude;
   PlannerClient? _plannerClient;
   AzureSpeech? _azure;
+  AudioMaker? _audioMaker;
 
   @override
   Future<void> start(AppServices app) async {
@@ -63,7 +74,45 @@ class AiAddOn extends AddOn {
     );
     if (azureSpeechKey.isNotEmpty && azureSpeechRegion.isNotEmpty) {
       _azure = AzureSpeech(key: azureSpeechKey, region: azureSpeechRegion);
+      _audioMaker = AudioMaker(_azure!, app.library);
     }
+    // Also lives as long as the app, so audio is made whatever's showing.
+    _courseAudio = CourseAudio(
+      store: _planner,
+      maker: _audioMaker,
+      settings: _settings,
+      work: AndroidBackgroundWork(),
+      onDeckMade: _homeChanged,
+    );
+  }
+
+  void _homeChanged() => _homeChanges.value++;
+
+  @override
+  Listenable get homeChanges => _homeChanges;
+
+  /// Each accepted course as a group of its decks that have audio. Hidden
+  /// until "Add to Home screen".
+  @override
+  Future<List<DeckGroup>> deckGroups() async => [
+    for (final course in await _planner.acceptedCourses())
+      if (course.overview case final overview?) await _group(course, overview),
+  ];
+
+  Future<DeckGroup> _group(Course course, CourseOverview overview) async {
+    final decks = await _planner.courseDecks(course.id);
+    final ready = [
+      for (final deck in decks)
+        if (deck.status == DeckStatus.ready) ?deck.deckId,
+    ];
+    return DeckGroup(
+      title: overview.title,
+      subtitle: '${ready.length} of ${decks.length} decks ready',
+      languageCode: overview.languageCode,
+      deckIds: ready,
+      description: overview.description,
+      visible: course.onHome,
+    );
   }
 
   @override
@@ -75,7 +124,9 @@ class AiAddOn extends AddOn {
         store: _planner,
         client: _plannerClient,
         writer: _courseWriter,
+        audio: _courseAudio,
         library: _app.library,
+        onHomeChanged: _homeChanged,
       ),
     ),
   ];
@@ -90,7 +141,7 @@ class AiAddOn extends AddOn {
         settings: _app.settings,
         aiSettings: _settings,
         claude: _claude,
-        azure: _azure,
+        audio: _audioMaker,
       ),
     ),
   ];

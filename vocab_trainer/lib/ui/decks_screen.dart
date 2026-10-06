@@ -1,7 +1,7 @@
 // The home screen, one language at a time: a language switcher as the title,
-// "Review" (that language's decks) at the top, the decks each with a "Learn"
-// button, an Import button, and a menu with Week ahead, Settings and the
-// controls probe.
+// "Review" (that language's decks) at the top, any deck groups (the AI app's
+// courses) as one tile each, the other decks each with a "Learn" button, an
+// Import button, and a menu with Week ahead, Settings and the controls probe.
 
 import 'package:flutter/material.dart';
 
@@ -25,6 +25,8 @@ class DecksScreen extends StatefulWidget {
     required this.guard,
     required this.settings,
     this.homeActions = const [],
+    this.deckGroups,
+    this.changes,
     required this.buildProbe,
     required this.buildSettings,
     required this.buildButtons,
@@ -38,6 +40,12 @@ class DecksScreen extends StatefulWidget {
 
   /// Add-ons' buttons, shown above Import (e.g. "Create with AI").
   final List<HomeAction> homeActions;
+
+  /// Add-ons' groups of decks (see [DeckGroup]), or null for none.
+  final Future<List<DeckGroup>> Function()? deckGroups;
+
+  /// Notifies when add-ons have changed something shown here, to reload.
+  final Listenable? changes;
 
   /// Build the other screens. Passed in from main.dart, so these screens
   /// don't need to know about the audio handler.
@@ -59,6 +67,7 @@ class _HomeData {
     required this.decks,
     required this.perDeck,
     required this.dueAll,
+    required this.groups,
   });
 
   /// Base languages you have decks for, with how many decks each
@@ -72,8 +81,11 @@ class _HomeData {
   /// The language being shown (null when there are no decks).
   final String? language;
 
-  /// That language's decks.
+  /// That language's decks that aren't in a group.
   final List<Deck> decks;
+
+  /// That language's groups (shown before the decks).
+  final List<DeckGroup> groups;
 
   /// Each deck's counts: {deck id: (due, to learn)}.
   final Map<int, (int due, int toLearn)> perDeck;
@@ -88,16 +100,43 @@ class _DecksScreenState extends State<DecksScreen> {
   /// it's ready.
   late Future<_HomeData> _data = _load();
 
+  @override
+  void initState() {
+    super.initState();
+    widget.changes?.addListener(_reload);
+  }
+
+  @override
+  void dispose() {
+    widget.changes?.removeListener(_reload);
+    super.dispose();
+  }
+
   Future<_HomeData> _load() async {
     final queues = widget.queues;
     final settings = widget.settings;
-    final allDecks = await widget.library.store.decks();
+    final groups = await widget.deckGroups?.call() ?? const <DeckGroup>[];
+    // A grouped deck is shown inside its group, not on its own; a hidden
+    // group's decks aren't shown at all.
+    final grouped = {for (final g in groups) ...g.deckIds};
+    final visibleGroups = [
+      for (final g in groups)
+        if (g.visible) g,
+    ];
+    final allDecks = [
+      for (final deck in await widget.library.store.decks())
+        if (!grouped.contains(deck.id)) deck,
+    ];
 
     // Group decks by base language: fr-FR and fr-CA are both "French".
     final languages = <String, int>{};
     for (final deck in allDecks) {
       final base = baseLanguage(deck.languageCode);
       languages[base] = (languages[base] ?? 0) + 1;
+    }
+    for (final group in visibleGroups) {
+      final base = baseLanguage(group.languageCode);
+      languages[base] = (languages[base] ?? 0) + group.deckIds.length;
     }
     final names = {
       for (final base in languages.keys)
@@ -122,6 +161,10 @@ class _DecksScreenState extends State<DecksScreen> {
       names: names,
       language: language,
       decks: decks,
+      groups: [
+        for (final g in visibleGroups)
+          if (baseLanguage(g.languageCode) == language) g,
+      ],
       perDeck: {
         for (final deck in decks)
           deck.id: (
@@ -279,30 +322,171 @@ class _DecksScreenState extends State<DecksScreen> {
                   ),
           ),
         ),
+        for (final group in data.groups)
+          Card(
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: ListTile(
+              leading: const Icon(Icons.auto_stories),
+              title: Text(group.title),
+              subtitle: Text(group.subtitle),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _open(
+                (_) => _DeckGroupScreen(
+                  title: group.title,
+                  description: group.description,
+                  load: () => _groupDecks(group),
+                  changes: widget.changes,
+                  openDeck: _openDeck,
+                  learn: _learn,
+                ),
+              ),
+            ),
+          ),
         for (final deck in data.decks)
           _DeckTile(
             deck: deck,
             counts: data.perDeck[deck.id]!,
-            onOpen: () => _open(
-              (_) => DeckScreen(
-                library: widget.library,
-                queues: widget.queues,
-                guard: widget.guard,
-                settings: widget.settings,
-                deck: deck,
-                buildButtons: widget.buildButtons,
-                buildSession: widget.buildSession,
-              ),
-            ),
-            onLearn: () => _start(
-              SessionPlan.learn(
-                deckId: deck.id,
-                language: baseLanguage(deck.languageCode),
-                title: deck.name,
-              ),
-            ),
+            onOpen: () => _openDeck(deck),
+            onLearn: () => _learn(deck),
           ),
       ],
+    );
+  }
+
+  Future<void> _openDeck(Deck deck) => _open(
+    (_) => DeckScreen(
+      library: widget.library,
+      queues: widget.queues,
+      guard: widget.guard,
+      settings: widget.settings,
+      deck: deck,
+      buildButtons: widget.buildButtons,
+      buildSession: widget.buildSession,
+    ),
+  );
+
+  Future<void> _learn(Deck deck) => _start(
+    SessionPlan.learn(
+      deckId: deck.id,
+      language: baseLanguage(deck.languageCode),
+      title: deck.name,
+    ),
+  );
+
+  /// A group's decks as they are now (more may be ready since it was
+  /// opened), with their counts.
+  Future<List<(Deck, (int, int))>> _groupDecks(DeckGroup opened) async {
+    final groups = await widget.deckGroups?.call() ?? const <DeckGroup>[];
+    final group =
+        groups
+            .where(
+              (g) =>
+                  g.title == opened.title &&
+                  g.languageCode == opened.languageCode,
+            )
+            .firstOrNull ??
+        opened;
+    final decks = {for (final d in await widget.library.store.decks()) d.id: d};
+    return [
+      for (final id in group.deckIds)
+        if (decks[id] case final deck?)
+          (
+            deck,
+            (
+              await widget.queues.dueCount(deckId: id),
+              await widget.queues.newCount(id),
+            ),
+          ),
+    ];
+  }
+}
+
+/// An opened group (a course): its description (tap to expand), then its
+/// decks in learning order, each like on Home.
+class _DeckGroupScreen extends StatefulWidget {
+  const _DeckGroupScreen({
+    required this.title,
+    required this.description,
+    required this.load,
+    required this.changes,
+    required this.openDeck,
+    required this.learn,
+  });
+
+  final String title;
+  final String? description;
+  final Future<List<(Deck, (int, int))>> Function() load;
+  final Listenable? changes;
+  final Future<void> Function(Deck) openDeck;
+  final Future<void> Function(Deck) learn;
+
+  @override
+  State<_DeckGroupScreen> createState() => _DeckGroupScreenState();
+}
+
+class _DeckGroupScreenState extends State<_DeckGroupScreen> {
+  List<(Deck, (int, int))>? _decks;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.changes?.addListener(_reload);
+    _reload();
+  }
+
+  @override
+  void dispose() {
+    widget.changes?.removeListener(_reload);
+    super.dispose();
+  }
+
+  Future<void> _reload() async {
+    final decks = await widget.load();
+    if (mounted) setState(() => _decks = decks);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final decks = _decks;
+    final description = widget.description;
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: decks == null
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              children: [
+                if (description != null && description.isNotEmpty)
+                  Card(
+                    margin: const EdgeInsets.all(12),
+                    child: ExpansionTile(
+                      title: const Text('About this course'),
+                      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                      children: [Text(description)],
+                    ),
+                  ),
+                if (decks.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text(
+                      'No decks ready yet. They appear here as their audio '
+                      'is made.',
+                    ),
+                  ),
+                for (final (deck, counts) in decks)
+                  _DeckTile(
+                    deck: deck,
+                    counts: counts,
+                    onOpen: () async {
+                      await widget.openDeck(deck);
+                      await _reload();
+                    },
+                    onLearn: () async {
+                      await widget.learn(deck);
+                      await _reload();
+                    },
+                  ),
+              ],
+            ),
     );
   }
 }

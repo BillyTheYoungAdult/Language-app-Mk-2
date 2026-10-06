@@ -1,9 +1,12 @@
 // One deck of an accepted course: its words (answer large, prompt small,
-// ✕ to drop one), Edit deck (word count and instructions) and Rewrite this
-// deck. Redraws as the course writer works.
+// ✕ to drop one), Edit deck (word count and instructions), Rewrite this
+// deck, and Generate audio. Once its audio is made (or being made), its
+// words are locked here: change it from its screen on Home, like any deck.
+// Redraws as the course writer and the audio maker work.
 
 import 'package:flutter/material.dart';
 
+import 'course_audio.dart';
 import 'course_writer.dart';
 import 'estimates.dart';
 import 'planner_store.dart';
@@ -13,12 +16,14 @@ class CourseDeckScreen extends StatefulWidget {
     super.key,
     required this.store,
     required this.writer,
+    required this.audio,
     required this.course,
     required this.deckId,
   });
 
   final PlannerStore store;
   final CourseWriter writer;
+  final CourseAudio audio;
   final Course course;
   final int deckId;
 
@@ -34,12 +39,14 @@ class _CourseDeckScreenState extends State<CourseDeckScreen> {
   void initState() {
     super.initState();
     widget.writer.addListener(_load);
+    widget.audio.addListener(_load);
     _load();
   }
 
   @override
   void dispose() {
     widget.writer.removeListener(_load);
+    widget.audio.removeListener(_load);
     super.dispose();
   }
 
@@ -136,8 +143,12 @@ class _CourseDeckScreenState extends State<CourseDeckScreen> {
 
   Widget _buildDeck(BuildContext context, CourseDeck deck) {
     final theme = Theme.of(context);
-    final writing = deck.status == DeckStatus.writing;
-    final busy = widget.writer.running;
+    final audio = widget.audio;
+    final status = deck.status;
+    // Words can change only before any audio exists, and not while Claude
+    // is busy writing.
+    final editable = status.editable && !widget.writer.running;
+    final making = deck.id == audio.currentDeckId;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -145,7 +156,7 @@ class _CourseDeckScreenState extends State<CourseDeckScreen> {
         Text(
           [
             'About ${deck.targetWords} planned',
-            if (deck.status == DeckStatus.written) '${deck.wordCount} written',
+            if (status.hasWords) '${deck.wordCount} written',
             if (deck.duplicatesRemoved > 0)
               '${deck.duplicatesRemoved} already in your collection, left '
                   'out',
@@ -156,45 +167,101 @@ class _CourseDeckScreenState extends State<CourseDeckScreen> {
         const SizedBox(height: 8),
         Text(deck.instructions),
         const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: busy ? null : _edit,
-                child: const Text('Edit deck'),
+        if (status.editable)
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: editable ? _edit : null,
+                  child: const Text('Edit deck'),
+                ),
               ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: editable && widget.writer.canWrite
+                      ? _rewrite
+                      : null,
+                  child: const Text('Rewrite this deck'),
+                ),
+              ),
+            ],
+          ),
+        if (deck.canMakeAudio) ...[
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            icon: const Icon(Icons.graphic_eq),
+            label: Text(
+              status == DeckStatus.audioFailed
+                  ? 'Try the audio again'
+                  : 'Generate audio',
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: OutlinedButton(
-                onPressed: busy || !widget.writer.canWrite ? null : _rewrite,
-                child: const Text('Rewrite this deck'),
-              ),
+            onPressed: audio.canMakeAudio && !widget.writer.running
+                ? () => audio.generate([deck])
+                : null,
+          ),
+        ],
+        const SizedBox(height: 12),
+        ...switch (status) {
+          DeckStatus.writing => [
+            const LinearProgressIndicator(),
+            const SizedBox(height: 8),
+            const Text('Claude is writing this deck…'),
+          ],
+          DeckStatus.failed => [
+            Text(
+              'Couldn\'t write this deck: ${deck.error ?? 'unknown error'}',
+              style: TextStyle(color: theme.colorScheme.error),
             ),
           ],
-        ),
-        const SizedBox(height: 12),
-        if (writing) ...[
-          const LinearProgressIndicator(),
-          const SizedBox(height: 8),
-          const Text('Claude is writing this deck…'),
-        ] else if (deck.status == DeckStatus.failed)
-          Text(
-            'Couldn\'t write this deck: ${deck.error ?? 'unknown error'}',
-            style: TextStyle(color: theme.colorScheme.error),
-          )
-        else if (deck.status == DeckStatus.planned)
-          const Text('Waiting for the decks before it to be written.'),
+          DeckStatus.planned => [
+            const Text('Waiting for the decks before it to be written.'),
+          ],
+          DeckStatus.audioQueued => [
+            const Text('Waiting for the decks before it to get their audio.'),
+          ],
+          DeckStatus.makingAudio => [
+            LinearProgressIndicator(
+              value: making && audio.clipsTotal > 0
+                  ? audio.clipsMade / audio.clipsTotal
+                  : null,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              making
+                  ? 'Making the audio: ${audio.clipsMade} of '
+                        '${audio.clipsTotal} clips'
+                  : 'Making the audio…',
+            ),
+          ],
+          DeckStatus.ready => [
+            Text(
+              'Audio made: it\'s a deck of its own now, inside the course on '
+              'Home once the course is added there. To change it, open it '
+              'there.',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+          DeckStatus.audioFailed => [
+            Text(
+              'Couldn\'t make the audio: ${deck.error ?? 'unknown error'}',
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          ],
+          DeckStatus.written => const <Widget>[],
+        },
         for (final word in _words)
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(word.answer),
             subtitle: Text(word.prompt),
-            trailing: IconButton(
-              tooltip: 'Drop this one',
-              icon: const Icon(Icons.close),
-              onPressed: busy ? null : () => _remove(word),
-            ),
+            trailing: status.editable
+                ? IconButton(
+                    tooltip: 'Drop this one',
+                    icon: const Icon(Icons.close),
+                    onPressed: editable ? () => _remove(word) : null,
+                  )
+                : null,
           ),
       ],
     );

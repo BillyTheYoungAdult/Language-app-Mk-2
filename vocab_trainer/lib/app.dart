@@ -138,6 +138,10 @@ class VocabTrainerApp extends StatelessWidget {
     guard: guard,
     settings: settings,
     homeActions: [for (final addOn in addOns) ...addOn.homeActions],
+    deckGroups: addOns.isEmpty
+        ? null
+        : () async => [for (final addOn in addOns) ...await addOn.deckGroups()],
+    changes: Listenable.merge([for (final addOn in addOns) addOn.homeChanges]),
     buildProbe: (_) => ProbeScreen(log: log, handler: handler),
     buildSettings: (_) => SettingsScreen(
       settings: settings,

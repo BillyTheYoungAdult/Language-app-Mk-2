@@ -8,9 +8,14 @@
          locked. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <!-- Making a course's audio with the screen off (WorkService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <application>
         <service android:name=".MicService"
             android:foregroundServiceType="microphone"
+            android:exported="false"/>
+        <service android:name=".WorkService"
+            android:foregroundServiceType="dataSync"
             android:exported="false"/>
     </application>
 </manifest>

@@ -724,3 +724,46 @@ Three tables, created by the AI add-on (the plain app's database never has them)
 - New table `ai_course_words`: each word's deck, position, prompt, answer, kind and guess.
 - `ai_course_decks` gains: the error (if writing failed), the model and tokens used, and how many duplicates were left out.
 - The planner's tables upgrade themselves (version 1 → 2) the first time the new version opens.
+
+## Course planner, stage 3: audio, and courses on Home
+
+### What it does
+
+- **Generate** on a deck (in the course, or on the deck's screen) makes its audio. **Generate all** first asks "Make the audio for every deck?" with the number of decks and cards, the time (about 20 clips a minute on Azure's free tier) and the share of the monthly allowance; then it makes them one by one. While it runs, the button is **Stop generating**.
+- Each deck shows where it's got to: *waiting for audio*, *making audio: 12 of 76*, *ready* (✓), or *audio failed* with **Retry**.
+- It carries on **with the screen off**: a "Making your course's audio" notification shows which deck it's on. If the app is closed completely, it carries on the next time it's opened.
+- **Stop generating** lets the current clip finish, throws that deck's half-made audio away (nothing half-made is ever saved), and empties the queue.
+- Once a deck has audio it's a real deck, and its words are locked in the planner (the text would no longer match the sound). Change it from its screen on Home, like any deck.
+- **Add to Home screen** puts the course on Home as one tile ("Barcelona in 3 weeks · 4 of 8 decks ready"). Tapping it opens the course: its description (tap to expand), then its decks with **Learn**, as on Home. Decks appear there as their audio is made; Home refreshes by itself.
+- Until it's added, a course's decks stay off Home.
+
+### Which file does what
+
+| File | Job |
+|---|---|
+| `lib/ai/planner/course_audio.dart` | The audio queue: one deck at a time, Stop, carrying on after a restart; tells Home when a deck is ready |
+| `lib/ai/audio_maker.dart` | Makes one deck's audio with Azure and saves it as a deck (shared with Create with AI) |
+| `lib/ai/background_work.dart`, `android/.../WorkService.kt` | Keeps the app working with the screen off (a notification, and a partial wake lock: the screen sleeps, the processor doesn't) |
+| `lib/add_ons/add_on.dart` | Core: a **deck group** (a titled set of decks, which can be hidden), and a way for add-ons to tell Home to reload |
+| `lib/ui/decks_screen.dart` | Core: Home shows groups as one tile each, and opens a group's own screen |
+| `lib/data/deck_library.dart` | Core: each import now has its own temporary folder, so two at once can't clear each other's files |
+
+### How one deck's audio gets made
+
+1. **Queue:** Generate marks the deck *waiting for audio* in the database (so the queue survives a restart). The audio queue takes the next waiting deck: courses in order, then first to learn.
+2. **Notification:** the first time, it starts the Android service, which shows the notification and keeps the processor awake; each deck updates its text.
+3. **Audio maker:** asks Azure for its list of voices once, picks one for your language (the prompts) and one for the deck's language (the answers), then reads every card aloud, one clip at a time, checking for Stop between clips.
+4. **Saving:** the clips go through the normal import (the same check that every file plays), and become a deck.
+5. **Linking:** the course's deck row now points at the real deck and is *ready*; Home is told, and reloads.
+6. A failure (e.g. Azure says no) marks just that deck *audio failed* with the reason, and the queue carries on with the next.
+
+### How the course gets onto Home (and the plain app knows nothing about it)
+
+- The core app has a general idea, a **deck group**: a title, a line under it, a language, a list of deck ids, a description, and whether it's visible.
+- The AI add-on turns each accepted course into a group: the decks that are *ready*, visible once "Add to Home screen" has been pressed.
+- Home lists each visible group as one tile, doesn't list grouped decks on their own, and doesn't show hidden groups' decks at all. The plain app has no groups, so nothing changes there.
+
+### The saved data
+
+- `ai_courses` gains `on_home` (whether Add to Home screen has been pressed); the planner's tables upgrade to version 3.
+- `ai_course_decks` uses its `deck_id` (the real deck, once made) and four more statuses: waiting for audio, making audio, ready, audio failed. If you delete the real deck from Home, the course deck goes back to needing audio.

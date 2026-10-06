@@ -53,6 +53,38 @@ class AppTab {
   final WidgetBuilder build;
 }
 
+/// A set of decks shown on the home screen as one tile (the AI app's
+/// courses). Tapping the tile opens the group: its description, then its
+/// decks. The home screen doesn't list a grouped deck on its own.
+class DeckGroup {
+  const DeckGroup({
+    required this.title,
+    required this.subtitle,
+    required this.languageCode,
+    required this.deckIds,
+    this.description,
+    this.visible = true,
+  });
+
+  final String title;
+
+  /// e.g. "4 of 8 decks ready".
+  final String subtitle;
+
+  /// The group's language (it shows under that language on Home).
+  final String languageCode;
+
+  /// Its decks, in the order to learn them.
+  final List<int> deckIds;
+
+  /// Shown at the top when the group is opened (tap to expand).
+  final String? description;
+
+  /// False hides the group and its decks from Home altogether (e.g. a
+  /// course not added to the Home screen yet).
+  final bool visible;
+}
+
 /// An add-on's part in one session (e.g. the pronunciation grader).
 abstract class SessionAddOn {
   /// Commands for the session, merged with the buttons' commands.
@@ -74,6 +106,13 @@ abstract class AddOn {
 
   /// Tabs for the navigation bar, after Home.
   List<AppTab> get tabs => const [];
+
+  /// Groups of decks for the home screen (see [DeckGroup]).
+  Future<List<DeckGroup>> deckGroups() async => const [];
+
+  /// Notifies when something the home screen shows has changed behind its
+  /// back (a deck made, a course added), so it reloads. Null if never.
+  Listenable? get homeChanges => null;
 
   /// Commands beyond the core four that this add-on lets you assign to a
   /// button (shown in Customise buttons).

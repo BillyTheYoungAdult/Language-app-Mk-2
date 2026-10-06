@@ -218,6 +218,21 @@ void main() {
 
       expect(leftover.existsSync(), isFalse);
     });
+
+    test('two imports at once don\'t clear each other\'s files', () async {
+      // E.g. a course's audio being saved while you import a folder.
+      final first = await prepare();
+      final second = await library.prepareImport(
+        name: 'Second',
+        languageCode: 'fr-FR',
+        source: FolderCardSource(LocalFolder(sourceDir)),
+      );
+
+      final result = await first.commit();
+      expect(result.importedCount, 1); // Its files were still there.
+      await second.discard();
+      expect(Directory(p.join(root.path, 'importing')).listSync(), isEmpty);
+    });
   });
 
   test('deleting a deck removes its cards, reviews and audio', () async {

@@ -13,12 +13,11 @@ import 'package:flutter/material.dart';
 
 import '../data/deck_library.dart';
 import '../data/settings.dart';
-import '../import/card_source.dart';
 import '../ui/language_picker.dart';
-import 'ai_card_source.dart';
 import 'ai_keys.dart';
 import 'ai_settings.dart';
-import 'azure_speech.dart';
+import 'audio_maker.dart';
+import 'azure_speech.dart' show speechLocale;
 import 'claude_client.dart';
 
 class CreateWithAiScreen extends StatefulWidget {
@@ -28,7 +27,7 @@ class CreateWithAiScreen extends StatefulWidget {
     required this.settings,
     required this.aiSettings,
     required this.claude,
-    required this.azure,
+    required this.audio,
   });
 
   final DeckLibrary library;
@@ -39,7 +38,7 @@ class CreateWithAiScreen extends StatefulWidget {
   final ClaudeClient? claude;
 
   /// Null without an Azure key.
-  final AzureSpeech? azure;
+  final AudioMaker? audio;
 
   @override
   State<CreateWithAiScreen> createState() => _CreateWithAiScreenState();
@@ -128,8 +127,8 @@ class _CreateWithAiScreenState extends State<CreateWithAiScreen> {
   }
 
   Future<void> _import() async {
-    final azure = widget.azure;
-    if (azure == null) {
+    final audio = widget.audio;
+    if (audio == null) {
       setState(
         () => _error =
             'Add your Azure key to ai_keys.json to make '
@@ -137,7 +136,6 @@ class _CreateWithAiScreenState extends State<CreateWithAiScreen> {
       );
       return;
     }
-    final code = _code!;
     final pairs = List.of(_pairs);
     setState(() {
       _stage = _Stage.makingAudio;
@@ -147,48 +145,17 @@ class _CreateWithAiScreenState extends State<CreateWithAiScreen> {
       _cancelled = false;
     });
     try {
-      final voices = await azure.voices();
-      final answerVoice =
-          AzureSpeech.pickVoice(voices, code) ??
-          (throw AiException(
-            'Azure has no voice for ${_describe(code)}, so '
-            'it can\'t read the answers aloud.',
-          ));
-      final yourLanguage = widget.aiSettings.yourLanguage;
-      final promptVoice =
-          AzureSpeech.pickVoice(voices, yourLanguage) ??
-          (throw AiException(
-            'Azure has no voice for ${_describe(yourLanguage)}'
-            ' (Settings → AI features → Your language).',
-          ));
-
-      final cards = <NewCard>[];
-      for (final (i, pair) in pairs.indexed) {
-        final n = '${i + 1}'.padLeft(3, '0');
-        final prompt = await azure.speak(pair.prompt, promptVoice);
-        if (_cancelled || !mounted) return;
-        setState(() => _made++);
-        final answer = await azure.speak(pair.answer, answerVoice);
-        if (_cancelled || !mounted) return;
-        setState(() => _made++);
-        cards.add(
-          NewCard(
-            promptAudio: BytesSourceFile('card_${n}_prompt.mp3', prompt),
-            answerAudio: BytesSourceFile('card_${n}_answer.mp3', answer),
-            promptText: pair.prompt,
-            answerText: pair.answer,
-          ),
-        );
-      }
-
-      // Saved like an import, including the check that the audio plays.
-      final prepared = await widget.library.prepareImport(
+      final result = await audio.makeDeck(
         name: _deckName.text.trim(),
-        languageCode: code,
-        source: AiCardSource(cards),
+        languageCode: _code!,
+        yourLanguage: widget.aiSettings.yourLanguage,
+        cards: [for (final p in pairs) (prompt: p.prompt, answer: p.answer)],
+        onClip: (made, _) {
+          if (mounted) setState(() => _made = made);
+        },
+        stopped: () => _cancelled || !mounted,
       );
-      final result = await prepared.commit();
-      if (!mounted) return;
+      if (result == null || !mounted) return; // Cancelled.
       setState(() {
         _result = result;
         _stage = _Stage.done;

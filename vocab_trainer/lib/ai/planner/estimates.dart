@@ -108,6 +108,16 @@ class CourseEstimate {
   }
 }
 
+/// Making audio for [cards] cards on Azure's free tier: roughly how many
+/// minutes, and what share of the monthly allowance (0 to 1).
+({int minutes, double share}) audioEstimate(int cards) => (
+  minutes: (cards * 2 / CourseEstimate._clipsPerMinute).ceil(),
+  share:
+      cards *
+      CourseEstimate._charactersPerCard /
+      CourseEstimate._freeTierCharacters,
+);
+
 /// US dollars for showing: "$0.12", or "under $0.01".
 String formatDollars(double dollars) =>
     dollars < 0.01 ? 'under \$0.01' : '\$${dollars.toStringAsFixed(2)}';

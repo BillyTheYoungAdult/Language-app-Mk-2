@@ -13,6 +13,8 @@
 //                    then the course writer writes each deck's words (stage
 //                    2), first to last, and the screen shows the course: a
 //                    description bubble and the decks (tap one to see it)
+//   Generate (all)   the decks' audio is made in the background (stage 3);
+//                    Add to Home screen puts the course on Home
 // If Claude can't answer, your message is taken back off the end of the
 // chat and put back in the box, so nothing half-done is kept.
 
@@ -24,6 +26,7 @@ import '../../data/deck_library.dart';
 import '../../data/languages.dart';
 import '../ai_keys.dart';
 import '../claude_api.dart';
+import 'course_audio.dart';
 import 'course_deck_screen.dart';
 import 'course_overview.dart';
 import 'course_writer.dart';
@@ -38,7 +41,9 @@ class PlannerScreen extends StatefulWidget {
     required this.store,
     required this.client,
     required this.writer,
+    required this.audio,
     required this.library,
+    this.onHomeChanged,
   });
 
   final PlannerStore store;
@@ -48,6 +53,12 @@ class PlannerScreen extends StatefulWidget {
 
   /// Writes an accepted course's decks.
   final CourseWriter writer;
+
+  /// Makes their audio.
+  final CourseAudio audio;
+
+  /// Tells Home it needs to reload (a course was added to it).
+  final VoidCallback? onHomeChanged;
 
   /// For counting the words you already have in the course's language.
   final DeckLibrary library;
@@ -89,12 +100,14 @@ class _PlannerScreenState extends State<PlannerScreen> {
   void initState() {
     super.initState();
     widget.writer.addListener(_loadDecks);
+    widget.audio.addListener(_loadDecks);
     _load();
   }
 
   @override
   void dispose() {
     widget.writer.removeListener(_loadDecks);
+    widget.audio.removeListener(_loadDecks);
     _input.dispose();
     _inputFocus.dispose();
     super.dispose();
@@ -116,6 +129,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
     await _loadDecks();
     // Carry on writing any decks left waiting when the app was closed.
     if (course != null && _accepted) unawaited(widget.writer.writeAll(course));
+    // And any audio left waiting.
+    unawaited(widget.audio.resume());
   }
 
   Future<void> _loadDecks() async {
@@ -287,16 +302,76 @@ class _PlannerScreenState extends State<PlannerScreen> {
     );
   }
 
-  void _openDeck(CourseDeck deck) => Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => CourseDeckScreen(
-        store: widget.store,
-        writer: widget.writer,
-        course: _course!,
-        deckId: deck.id,
+  /// Opens a deck; reloads when you come back (you may have dropped words
+  /// or edited it).
+  Future<void> _openDeck(CourseDeck deck) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CourseDeckScreen(
+          store: widget.store,
+          writer: widget.writer,
+          audio: widget.audio,
+          course: _course!,
+          deckId: deck.id,
+        ),
       ),
-    ),
-  );
+    );
+    await _loadDecks();
+  }
+
+  /// "Generate all": asks first, with what it'll take.
+  Future<void> _generateAll() async {
+    final decks = [
+      for (final d in _decks)
+        if (d.canMakeAudio) d,
+    ];
+    if (decks.isEmpty) return;
+    final cards = decks.fold<int>(0, (sum, d) => sum + d.wordCount);
+    final (:minutes, :share) = audioEstimate(cards);
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Make the audio for every deck?'),
+        content: Text(
+          '${decks.length} deck${decks.length == 1 ? '' : 's'}, $cards '
+          'cards: about $minutes minute${minutes == 1 ? '' : 's'} on '
+          'Azure\'s free tier. Free (about ${(share * 100).ceil()}% of its '
+          'monthly allowance).\n\n'
+          'It carries on with the screen off (a notification shows while it '
+          'works), and each deck appears in the course as it\'s finished. '
+          'You can stop at any time.',
+        ),
+        actionsOverflowDirection: VerticalDirection.down,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Not now'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Make the audio'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
+    unawaited(widget.audio.generate(decks));
+  }
+
+  Future<void> _addToHome() async {
+    await widget.store.putOnHome(_course!.id);
+    await _reloadCourse();
+    widget.onHomeChanged?.call();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Added to your Home screen. Its decks appear there as their audio '
+          'is made.',
+        ),
+      ),
+    );
+  }
 
   void _keepChatting() {
     setState(() => _chatOpen = true);
@@ -584,6 +659,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
       knownWords: _knownWords,
     );
     return ListView(
+      // Its own key, so it doesn't inherit another list's scroll position.
+      key: const ValueKey('overview'),
       padding: const EdgeInsets.all(16),
       children: [
         Text(overview.title, style: theme.textTheme.headlineSmall),
@@ -644,14 +721,22 @@ class _PlannerScreenState extends State<PlannerScreen> {
   }
 
   /// An accepted course: its description (tap to expand), how the writing
-  /// is going, and its decks (tap one to see its words).
+  /// and the audio are going, Generate all and Add to Home screen, and its
+  /// decks (tap one to see its words).
   Widget _buildCourse(BuildContext context, CourseOverview overview) {
     final theme = Theme.of(context);
-    final written = _decks.where((d) => d.status == DeckStatus.written).length;
+    final course = _course!;
+    final writer = widget.writer;
+    final audio = widget.audio;
+    final done = _decks.where((d) => d.status.hasWords).length;
+    final ready = _decks.where((d) => d.status == DeckStatus.ready).length;
     final words = _decks.fold<int>(0, (sum, d) => sum + d.wordCount);
     final cost = _decks.fold<double>(0, (sum, d) => sum + d.cost);
-    final writing = widget.writer.running;
+    final canGenerate = _decks.any((d) => d.canMakeAudio);
     return ListView(
+      // Its own key, so it starts at the top (not where the overview was
+      // scrolled to when you pressed Accept).
+      key: const ValueKey('course'),
       padding: const EdgeInsets.all(16),
       children: [
         Card(
@@ -669,24 +754,60 @@ class _PlannerScreenState extends State<PlannerScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        Text(
-          writing
-              ? 'Claude is writing the words: $written of ${_decks.length} '
-                    'decks done'
-              : '$words words in ${_decks.length} decks',
-          style: theme.textTheme.titleSmall,
-        ),
-        if (writing) ...[
+        if (writer.running) ...[
+          Text(
+            'Claude is writing the words: $done of ${_decks.length} decks '
+            'done',
+            style: theme.textTheme.titleSmall,
+          ),
           const SizedBox(height: 6),
           LinearProgressIndicator(
-            value: _decks.isEmpty ? null : written / _decks.length,
+            value: _decks.isEmpty ? null : done / _decks.length,
           ),
-        ],
+        ] else
+          Text(
+            '$words words in ${_decks.length} decks · $ready with audio',
+            style: theme.textTheme.titleSmall,
+          ),
         Text(
-          'Writing the words has cost ${formatDollars(cost)}. Audio comes '
-          'next (stage 3).',
+          'Writing the words cost ${formatDollars(cost)}; the audio is free.',
           style: theme.textTheme.bodySmall,
         ),
+        const SizedBox(height: 12),
+        if (audio.running)
+          FilledButton.tonalIcon(
+            icon: const Icon(Icons.stop),
+            label: const Text('Stop generating'),
+            onPressed: audio.stop,
+          )
+        else
+          FilledButton.icon(
+            icon: const Icon(Icons.graphic_eq),
+            label: const Text('Generate all'),
+            onPressed: canGenerate && audio.canMakeAudio && !writer.running
+                ? _generateAll
+                : null,
+          ),
+        if (!audio.canMakeAudio)
+          Text(
+            'Add your Azure key to ai_keys.json to make the audio.',
+            style: TextStyle(color: theme.colorScheme.error),
+          ),
+        const SizedBox(height: 8),
+        if (course.onHome)
+          Row(
+            children: [
+              Icon(Icons.check_circle, color: theme.colorScheme.primary),
+              const SizedBox(width: 8),
+              const Expanded(child: Text('On your Home screen')),
+            ],
+          )
+        else
+          OutlinedButton.icon(
+            icon: const Icon(Icons.home),
+            label: const Text('Add to Home screen'),
+            onPressed: _addToHome,
+          ),
         const SizedBox(height: 8),
         for (final deck in _decks) _buildCourseDeck(context, deck),
       ],
@@ -695,36 +816,63 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
   Widget _buildCourseDeck(BuildContext context, CourseDeck deck) {
     final theme = Theme.of(context);
+    final audio = widget.audio;
+    final words = '${deck.wordCount} word${deck.wordCount == 1 ? '' : 's'}';
+    final making = deck.id == audio.currentDeckId;
     final status = switch (deck.status) {
-      DeckStatus.planned => 'Waiting',
+      DeckStatus.planned => 'Waiting for its words',
       DeckStatus.writing => 'Writing…',
-      DeckStatus.written =>
-        '${deck.wordCount} word${deck.wordCount == 1 ? '' : 's'}',
+      DeckStatus.written => words,
       DeckStatus.failed => 'Couldn\'t write it',
+      DeckStatus.audioQueued => '$words · waiting for audio',
+      DeckStatus.makingAudio =>
+        making
+            ? '$words · making audio: ${audio.clipsMade} of ${audio.clipsTotal}'
+            : '$words · making audio',
+      DeckStatus.ready => '$words · ready',
+      DeckStatus.audioFailed => '$words · audio failed',
+    };
+    final failed =
+        deck.status == DeckStatus.failed ||
+        deck.status == DeckStatus.audioFailed;
+    final busy = switch (deck.status) {
+      DeckStatus.writing || DeckStatus.makingAudio => true,
+      _ => false,
     };
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4),
       child: ListTile(
         title: Text('${deck.position + 1}. ${deck.title}'),
         subtitle: Text(
-          '$status · about ${deck.targetWords} planned',
-          style: deck.status == DeckStatus.failed
-              ? TextStyle(color: theme.colorScheme.error)
-              : null,
+          status,
+          style: failed ? TextStyle(color: theme.colorScheme.error) : null,
         ),
-        trailing: switch (deck.status) {
-          DeckStatus.writing => const SizedBox.square(
-            dimension: 20,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-          DeckStatus.failed => TextButton(
-            onPressed: widget.writer.running
-                ? null
-                : () => widget.writer.rewrite(_course!, deck),
-            child: const Text('Retry'),
-          ),
-          _ => const Icon(Icons.chevron_right),
-        },
+        trailing: busy
+            ? const SizedBox.square(
+                dimension: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : switch (deck.status) {
+                DeckStatus.failed => TextButton(
+                  onPressed: widget.writer.running
+                      ? null
+                      : () => widget.writer.rewrite(_course!, deck),
+                  child: const Text('Retry'),
+                ),
+                DeckStatus.written || DeckStatus.audioFailed => TextButton(
+                  onPressed: audio.canMakeAudio && deck.canMakeAudio
+                      ? () => audio.generate([deck])
+                      : null,
+                  child: Text(
+                    deck.status == DeckStatus.written ? 'Generate' : 'Retry',
+                  ),
+                ),
+                DeckStatus.ready => Icon(
+                  Icons.check_circle,
+                  color: theme.colorScheme.primary,
+                ),
+                _ => const Icon(Icons.chevron_right),
+              },
         onTap: () => _openDeck(deck),
       ),
     );

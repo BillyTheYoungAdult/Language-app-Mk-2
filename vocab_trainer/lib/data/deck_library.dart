@@ -42,8 +42,15 @@ class DeckLibrary {
   final AudioChecker audioChecker;
 
   /// Where an import's audio waits while the user decides what to do about
-  /// unplayable files. Nothing in here belongs to a deck yet.
+  /// unplayable files. Nothing in here belongs to a deck yet. Each import
+  /// has its own folder inside it, because two can overlap (e.g. a course's
+  /// audio being made in the background while you import a folder).
   static const _stagingFolder = 'importing';
+
+  /// The staging folders of imports still in progress in this run of the
+  /// app: anything else in there is a leftover, safe to delete.
+  final _inProgress = <String>{};
+  int _imports = 0;
 
   /// The real file for a stored relative path such as `decks/3/bonjour.mp3`.
   ///
@@ -76,10 +83,19 @@ class DeckLibrary {
     final batch = await source.load();
     final problems = [...batch.problems];
 
-    // Leftovers from an import the app was closed in the middle of.
+    // Leftovers from imports the app was closed in the middle of (but not
+    // other imports still going on).
     final stagingRoot = Directory(p.join(root.path, _stagingFolder));
-    if (await stagingRoot.exists()) await stagingRoot.delete(recursive: true);
-    final staging = await Directory(p.join(stagingRoot.path, 'current'))
+    if (await stagingRoot.exists()) {
+      await for (final entity in stagingRoot.list()) {
+        if (!_inProgress.contains(p.basename(entity.path))) {
+          await entity.delete(recursive: true);
+        }
+      }
+    }
+    final folder = '${DateTime.now().microsecondsSinceEpoch}_${_imports++}';
+    _inProgress.add(folder);
+    final staging = await Directory(p.join(stagingRoot.path, folder))
         .create(recursive: true);
 
     try {
@@ -126,9 +142,14 @@ class DeckLibrary {
       );
     } catch (_) {
       await staging.delete(recursive: true);
+      _inProgress.remove(folder);
       rethrow;
     }
   }
+
+  /// An import has finished with its staging folder (saved or discarded).
+  void _finished(Directory staging) =>
+      _inProgress.remove(p.basename(staging.path));
 
   /// Deletes a deck, its cards, their reviews and its audio files.
   Future<void> deleteDeck(int deckId) async {
@@ -214,6 +235,7 @@ class PreparedImport {
       final deckDir = _library._deckDir(deckId);
       await deckDir.parent.create(recursive: true);
       await _staging.rename(deckDir.path);
+      _library._finished(_staging);
 
       // Delete files no imported card uses (the unplayable ones, and any
       // partner of an unplayable file).
@@ -252,5 +274,6 @@ class PreparedImport {
   /// Throws the whole import away ("No, I made a mistake").
   Future<void> discard() async {
     if (await _staging.exists()) await _staging.delete(recursive: true);
+    _library._finished(_staging);
   }
 }

@@ -22,6 +22,7 @@ class Course {
     required this.systemPrompt,
     required this.createdAt,
     this.overview,
+    this.onHome = false,
   });
 
   final int id;
@@ -36,6 +37,9 @@ class Course {
 
   /// The latest overview, once there is one.
   final CourseOverview? overview;
+
+  /// Whether "Add to Home screen" has been pressed.
+  final bool onHome;
 }
 
 /// What a message is, for showing it: an ordinary chat turn, your request
@@ -90,6 +94,28 @@ enum DeckStatus {
 
   /// Claude couldn't write it; see [CourseDeck.error].
   failed,
+
+  /// Waiting for its audio (Generate / Generate all).
+  audioQueued,
+  makingAudio,
+
+  /// Audio made: it's a real deck now ([CourseDeck.deckId]).
+  ready,
+
+  /// The audio couldn't be made; see [CourseDeck.error].
+  audioFailed;
+
+  /// Its words are written (whatever has happened to its audio since).
+  bool get hasWords => switch (this) {
+    planned || writing || failed => false,
+    _ => true,
+  };
+
+  /// Its words can be edited (no audio made or being made).
+  bool get editable => this == written || this == failed;
+
+  /// Its words are written and it can have audio made.
+  bool get canMakeAudio => this == written || this == audioFailed;
 }
 
 /// A word Claude wrote for a deck, before it's saved.
@@ -141,6 +167,7 @@ class CourseDeck {
     required this.instructions,
     required this.status,
     required this.wordCount,
+    this.deckId,
     this.error,
     this.model,
     this.usage = const ClaudeUsage(),
@@ -164,6 +191,9 @@ class CourseDeck {
   /// How many words it has now.
   final int wordCount;
 
+  /// The real deck (with audio), once made.
+  final int? deckId;
+
   /// Why writing it failed, if it did.
   final String? error;
 
@@ -177,6 +207,10 @@ class CourseDeck {
 
   /// What writing it cost, in US dollars.
   double get cost => model == null ? 0 : usage.cost(model!);
+
+  /// It can have its audio made: words written, no audio yet, and at least
+  /// one word left.
+  bool get canMakeAudio => status.canMakeAudio && wordCount > 0;
 }
 
 class PlannerStore {
@@ -185,7 +219,7 @@ class PlannerStore {
   final Database _db;
 
   /// Bump when the tables below change, and add the upgrade to [open].
-  static const _version = 2;
+  static const _version = 3;
   static const _versionKey = 'ai_planner_schema_version';
 
   /// Opens the store, creating its tables the first time.
@@ -266,6 +300,12 @@ class PlannerStore {
             guess TEXT NOT NULL
           )''');
       });
+    }
+    if (version < 3) {
+      // Stage 3: is the course on the Home screen.
+      await db.execute(
+        'ALTER TABLE ai_courses ADD COLUMN on_home INTEGER NOT NULL DEFAULT 0',
+      );
     }
     if (version < _version) {
       await db.insert('settings', {
@@ -471,6 +511,84 @@ class PlannerStore {
   Future<void> removeWord(int wordId) =>
       _db.delete('ai_course_words', where: 'id = ?', whereArgs: [wordId]);
 
+  /// Every accepted course, oldest first.
+  Future<List<Course>> acceptedCourses() async {
+    final rows = await _db.query(
+      'ai_courses',
+      where: 'status = ?',
+      whereArgs: [CourseStatus.accepted.name],
+      orderBy: 'id',
+    );
+    return [for (final row in rows) _course(row)];
+  }
+
+  Future<Course?> course(int id) => _courseById(id);
+
+  /// "Add to Home screen".
+  Future<void> putOnHome(int courseId) => _db.update(
+    'ai_courses',
+    {'on_home': 1},
+    where: 'id = ?',
+    whereArgs: [courseId],
+  );
+
+  /// Generate / Generate all: these decks wait for their audio.
+  Future<void> queueAudio(Iterable<int> courseDeckIds) =>
+      _db.transaction((txn) async {
+        for (final id in courseDeckIds) {
+          await txn.update(
+            'ai_course_decks',
+            {'status': DeckStatus.audioQueued.name, 'error': null},
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        }
+      });
+
+  /// The next deck waiting for audio (any course; the order you queued
+  /// courses, then first to learn), or null. A deck left "making audio"
+  /// when the app closed counts as waiting.
+  Future<CourseDeck?> nextForAudio() async {
+    final rows = await _db.rawQuery(
+      '''
+      SELECT d.*, COUNT(w.id) AS word_count
+      FROM ai_course_decks d
+      LEFT JOIN ai_course_words w ON w.course_deck_id = d.id
+      WHERE d.status IN (?, ?)
+      GROUP BY d.id
+      ORDER BY d.course_id, d.position
+      LIMIT 1''',
+      [DeckStatus.makingAudio.name, DeckStatus.audioQueued.name],
+    );
+    return rows.isEmpty ? null : _courseDeck(rows.single);
+  }
+
+  /// How many decks are waiting for audio, or having it made.
+  Future<int> audioWaiting() async =>
+      Sqflite.firstIntValue(
+        await _db.rawQuery(
+          'SELECT COUNT(*) FROM ai_course_decks WHERE status IN (?, ?)',
+          [DeckStatus.makingAudio.name, DeckStatus.audioQueued.name],
+        ),
+      ) ??
+      0;
+
+  /// "Stop generating": everything waiting goes back to just its words.
+  Future<void> unqueueAudio() => _db.update(
+    'ai_course_decks',
+    {'status': DeckStatus.written.name},
+    where: 'status IN (?, ?)',
+    whereArgs: [DeckStatus.makingAudio.name, DeckStatus.audioQueued.name],
+  );
+
+  /// A deck's audio is made: it's the real deck [deckId] now.
+  Future<void> linkDeck(int courseDeckId, int deckId) => _db.update(
+    'ai_course_decks',
+    {'status': DeckStatus.ready.name, 'deck_id': deckId, 'error': null},
+    where: 'id = ?',
+    whereArgs: [courseDeckId],
+  );
+
   /// "Edit deck": a new word count or instructions (rewrite to apply).
   Future<void> updateDeck(
     int courseDeckId, {
@@ -556,11 +674,18 @@ class PlannerStore {
       systemPrompt: row['system_prompt'] as String,
       createdAt: DateTime.parse(row['created_at'] as String),
       overview: overview == null ? null : CourseOverview.decode(overview),
+      onHome: row['on_home'] == 1,
     );
   }
 
   static CourseDeck _courseDeck(Map<String, Object?> row) {
     final model = row['model'] as String?;
+    final deckId = row['deck_id'] as int?;
+    var status = DeckStatus.values.byName(row['status'] as String);
+    // Its deck was deleted from Home: back to needing audio.
+    if (status == DeckStatus.ready && deckId == null) {
+      status = DeckStatus.written;
+    }
     return CourseDeck(
       id: row['id'] as int,
       courseId: row['course_id'] as int,
@@ -570,8 +695,9 @@ class PlannerStore {
       targetWords: row['target_words'] as int,
       mix: row['mix'] as String,
       instructions: row['instructions'] as String,
-      status: DeckStatus.values.byName(row['status'] as String),
+      status: status,
       wordCount: row['word_count'] as int,
+      deckId: deckId,
       error: row['error'] as String?,
       model: model == null ? null : ClaudeModel.byId(model),
       usage: ClaudeUsage(
