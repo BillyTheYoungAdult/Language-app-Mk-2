@@ -8,6 +8,7 @@ import 'package:async/async.dart';
 import 'package:flutter/material.dart';
 import 'package:fsrs/fsrs.dart' show Rating;
 
+import '../add_ons/add_on.dart';
 import '../audio/app_audio_handler.dart';
 import '../data/deck_library.dart';
 import '../data/models.dart';
@@ -33,6 +34,7 @@ class SessionScreen extends StatefulWidget {
     required this.recorder,
     required this.queues,
     required this.guard,
+    this.addOns = const [],
   });
 
   /// Learn or Review, which deck, and the title.
@@ -47,6 +49,9 @@ class SessionScreen extends StatefulWidget {
   final StudyQueues queues;
   final WorkloadGuard guard;
 
+  /// Add-ons that may join the session (e.g. the pronunciation grader).
+  final List<AddOn> addOns;
+
   @override
   State<SessionScreen> createState() => _SessionScreenState();
 }
@@ -55,6 +60,9 @@ class _SessionScreenState extends State<SessionScreen> {
   final _screenSource = ScreenCommandSource();
   late final SessionController _controller;
   late final StreamSubscription<Command> _commands;
+
+  /// The add-ons that joined this session.
+  late final List<SessionAddOn> _sessionAddOns;
   int? _shownCardNumber;
 
   /// Once finished: how many cards the plan still has (for "N more"), or
@@ -117,11 +125,16 @@ class _SessionScreenState extends State<SessionScreen> {
       ..addListener(_updateLockScreen)
       ..addListener(_onChange);
 
+    _sessionAddOns = [
+      for (final addOn in widget.addOns) ?addOn.joinSession(_controller),
+    ];
+
     // All command sources merged into one stream, all feeding the one
     // handler. Adding voice commands later means adding one more source here.
     _commands = StreamGroup.merge([
       _screenSource.commands,
       if (useButtons) MediaButtonCommandSource(handler.inputs, mapping).commands,
+      for (final addOn in _sessionAddOns) addOn.commands,
     ]).listen(_controller.handle);
 
     _controller.start();
@@ -143,6 +156,9 @@ class _SessionScreenState extends State<SessionScreen> {
     if (_shutDown) return;
     _shutDown = true;
     await _commands.cancel();
+    for (final addOn in _sessionAddOns) {
+      await addOn.close();
+    }
     await _controller.close();
     await _screenSource.close();
     // Releasing the session also gives the volume keys back to Android.
@@ -211,6 +227,7 @@ class _SessionScreenState extends State<SessionScreen> {
         recorder: widget.recorder,
         queues: widget.queues,
         guard: widget.guard,
+        addOns: widget.addOns,
       ),
     ));
   }
@@ -313,6 +330,11 @@ class _SessionScreenState extends State<SessionScreen> {
                 style: theme.textTheme.titleLarge
                     ?.copyWith(color: theme.colorScheme.primary),
                 textAlign: TextAlign.center),
+          // Add-ons' status lines (e.g. "Listening…").
+          for (final addOn in _sessionAddOns) ...[
+            const SizedBox(height: 16),
+            addOn.buildStatus(context),
+          ],
           const Spacer(),
           Center(
             child: IconButton.filled(

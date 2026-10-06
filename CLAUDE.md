@@ -2,7 +2,7 @@
 
 Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
 
-**Status:** steps 0–5 and 5b done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS, queues and workload in `lib/scheduling/`; screens in `lib/ui/`). Roadmap steps 0–6 done (button mapping in `lib/controls/`). Debug values are off. Next: pick from "Later". Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
+**Status:** steps 0–5 and 5b done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS, queues and workload in `lib/scheduling/`; screens in `lib/ui/`). Roadmap steps 0–6 done (button mapping in `lib/controls/`). Debug values are off. AI steps AI-0 to AI-3 built (see "Two apps" and "AI features"), not yet tried with real keys. Next: troubleshoot the AI app on the phone, then pick from "Later". Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
 
 ## What we're building
 
@@ -11,6 +11,7 @@ A hands-free vocabulary trainer for Android that works like a tape player. It pl
 - The MVP runs on audio files that I record or find online (a separate "admin"/content-creator role may come later).
 - Single local user: no accounts, no backend. Sessions work fully offline.
 - Android only. iOS is out of scope for now.
+- **Two apps from one codebase:** the plain app (a base for someone who doesn't want AI) and the AI app (plain + AI features, for me and testers). See "Two apps".
 
 ## Working with me
 
@@ -25,11 +26,11 @@ A hands-free vocabulary trainer for Android that works like a tape player. It pl
 Run these from `vocab_trainer/` (the Flutter project sits one level below the repo root).
 
 - `flutter devices`: check the phone is connected
-- `flutter run`: build and run on the phone
+- `flutter run --flavor ai -t lib/main_ai.dart --dart-define-from-file=ai_keys.json`: the AI app. Plain `flutter run` is the plain app (`--flavor plain`, the default). In VS Code, F5's dropdown has both.
 - `flutter analyze`: static checks, keep clean
 - `flutter test`: unit tests, run on the laptop
 - `flutter pub add <package>`: add a dependency (check pub.dev for the current version)
-- `flutter build apk --release`: an installable APK, signed with the upload key via `android/key.properties` (git-ignored; see NOTES.md, "Signing"). Debug builds install separately as `com.will.vocab_trainer.debug`, "Vocab Trainer (dev)".
+- `flutter build apk --release --flavor plain` (or the AI app's flavor, `-t` and keys file as above): an installable APK, signed with the upload key via `android/key.properties` (git-ignored; see NOTES.md, "Signing"). App IDs: AI `com.will.vocab_trainer` (my original install), plain `com.will.vocab_trainer.plain`; debug builds add `.debug` and " (dev)" to the name.
 
 ## Terminology
 
@@ -73,13 +74,21 @@ abstract class CommandSource {
 }
 ```
 
-1. **Command sources** turn raw signals into commands. They know nothing about the session.
-2. **Commands** are plain data. They don't do anything.
+1. **Command sources** turn raw signals into commands. They never change the session directly (the AI grader also *reads* the session, to know when it's your turn).
+2. **Commands** are plain data. They don't do anything. For automatic graders there are also `HoldTurn` (stop the countdown: still answering), `EndTurn` (play the answer now; also the "Done speaking" button), `AttemptScore(cardId, score)` (saved as the review's `ai_score`, whoever grades) and `Grade(..., forCard:)`.
 3. **One handler**: `SessionController.handle(Command)` owns all session state and uses an exhaustive `switch`. All active sources are merged into one stream (`StreamGroup.merge` from package:async).
 
-- Cards arrive through a `CardSource` abstraction in the same way: file import now, in-app recording and AI-generated lists later.
+- Cards arrive through a `CardSource` abstraction in the same way: file import, AI-made lists (`AiCardSource`), in-app recording later.
 - Keep `SessionController` and scheduling in pure Dart, with audio playback behind a small interface, so they can be unit-tested with fake sources and a fake player.
-- Build the microphone layer once (with voice commands). The pronunciation grader reuses it later.
+- The microphone layer was built first for the pronunciation grader (`lib/ai/microphone.dart`); voice commands should reuse it (moving it into the core if the plain app gets voice).
+
+## Two apps
+
+- Android flavors `plain` and `ai` (`android/app/build.gradle.kts`), with starting files `lib/main.dart` and `lib/main_ai.dart`; both call `runVocabApp` in `lib/app.dart`.
+- **All AI code lives in `lib/ai/`.** Nothing else refers to it except `main_ai.dart`; `test/architecture_test.dart` enforces this, so the plain app contains no AI code.
+- The core offers a plug-in point, `AddOn` (`lib/add_ons/add_on.dart`): home-screen buttons, extra button-mappable commands, a Settings section, and joining sessions (`SessionAddOn`: commands + a status line). The plain app runs with none; the AI app with `AiAddOn`.
+- Permissions per flavor: only `src/ai/AndroidManifest.xml` adds internet and microphone; `src/plain/` removes the microphone permission the `record` package adds. The AI app's own Android code (`MicService`, a microphone foreground service for the locked screen) is in `src/ai/kotlin/`.
+- API keys: `vocab_trainer/ai_keys.json` (git-ignored; layout in `ai_keys.example.json`), built in with `--dart-define-from-file`. Testers' copies contain them, so keep spending capped.
 
 ## Data model
 
@@ -142,11 +151,13 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
 - Android: RECORD_AUDIO permission. The foreground service must declare the microphone type alongside mediaPlayback (Android 14+ also needs the matching FOREGROUND_SERVICE_* permissions). The green mic indicator will show. Test screen-locked listening early.
 - A later experiment, not first: voice templates (query-by-example keyword spotting).
 
-## Later: AI features (should not require changes to the player or scheduler but can if necessary)
+## AI features (the AI app only, `lib/ai/`)
 
-- **AI vocab lists** = a new `CardSource`: prompt → LLM API returns strict JSON (prompt/answer text pairs) → TTS for each text (Azure Neural TTS first choice; Google Cloud TTS or Piper as alternatives) → save audio → insert cards with `source: ai`. All at creation time, so sessions stay offline.
-- **Pronunciation grading** = a new `CommandSource`: during "your turn", record the attempt (voice activity detection finds the end) → send audio + answer_text + language to a pronunciation-assessment API (e.g. Azure Speech) → map the score to an FSRS rating → emit `Grade(rating, InputMethod.ai)`. Time out after a few seconds and emit nothing; the buttons still work.
-- API keys can live in the app while it's personal. Move them behind a small server proxy before any public release.
+- **Create with AI** (home screen): language (same picker, Custom… included) + request → Claude (`claude-sonnet-5-5`, Messages API with structured outputs `output_config.format`, effort `low`, `fallbacks: "default"`; this model rejects forced `tool_choice`) writes prompt/answer pairs → a check screen: ✕ to drop a pair, **Import**, **Regenerate** (tells Claude not to repeat the list), **Change prompt** → Azure neural TTS reads each prompt (in "Your language", default en-GB) and answer → saved through `DeckLibrary` as `source: ai` with texts. Sessions stay offline. Azure's free tier makes ~20 clips a minute; 429s are waited out.
+- **Pronunciation grading** (Settings → AI features, off by default; the first time it's turned on, "How pronunciation grading works" pops up with "Turn it on" / "Not now", then it asks for the mic; an ⓘ on the setting shows the same explanation any time): during "your turn" it records with the phone mic (16 kHz PCM; Bluetooth stays out of call mode), a loudness-based detector finds speech, Azure pronunciation assessment scores it 0–100 against `answer_text`, at or above the pass mark (default 60) = correct.
+  - "When you've finished answering": **Wait for silence** (default; "Silence before grading" 0.5–3 s, default 1 s; the countdown is the time to *start* speaking, held once you do) or **Press a button** ("Done speaking", on screen or mapped in Customise buttons; held from the start). 15 s maximum either way.
+  - The AI grade is applied ~1.5 s after the answer has played; a button grade before then wins (the AI score is saved with it). No answer text, no real language code, no mic or no network: it says so and grades nothing.
+- Move the keys behind a small server proxy before any public release.
 
 ## Roadmap
 
@@ -160,11 +171,12 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
 - Done since the roadmap (see NOTES.md): audio format check at import with "Tell the developer" (email for now; automatic once there's a server; the address in `lib/support/developer_report.dart` is a placeholder); languages on the home screen and in import (common list + a guess from the deck name + "Custom…": a name and optional code, remembered in the `custom_languages` setting; with no code it gets a private-use code qaa–qtz); Include in Review; review order; continuous review; Week ahead chart; per-card history strip; session summary.
 - Later: **animations** (a short animation and sound when a card is graded correct, and elsewhere). Hooks left for it: the controller's `correctCount`/`wrongCount` change on every grade (the session screen can react); the chart's `_Bar` and the deck screen's `_HistoryStrip` are small separate widgets that can become animated ones.
 - Later: iOS, before the native-plugin features (recording, voice, mic). Needs a Mac (Xcode) or a cloud build service; the borrowed Mac (Intel, Sonoma) is capped at Xcode 16.2. Sharing with friends needs a paid Apple Developer account (TestFlight); without it, only 7-day test installs (Xcode, or AltServer from Windows). Start with the controls probe on a real iPhone: iOS likely can't capture the volume keys, and turns headphone double/triple presses into next/previous itself. Folder import needs an iOS replacement for saf_util/saf_stream.
-- Later: voice commands + mic choice; in-app recording; headphones as the controller while sound plays from the speaker or a car; AI vocab lists; pronunciation grading.
+- AI steps: [x] AI-0 two apps; [x] AI-1 Claude writes a list; [x] AI-2 audio + save; [x] AI-3 pronunciation grading. Built in one go; next is troubleshooting on the phone with real keys.
+- Later: voice commands + mic choice; in-app recording; headphones as the controller while sound plays from the speaker or a car.
 
 ## Planned packages
 
-In use: `audio_service`, `just_audio`, `volume_controller` (probe channel 3), `sqflite` (chosen over drift: plain SQL, no code generation; tests use `sqflite_common_ffi`), `path_provider`, `path`, `csv`, `saf_util` + `saf_stream` (folder import via Android's Storage Access Framework, chosen over `file_picker`, which can't read a picked folder on Android 11+). Still planned: `fsrs`, `async`, `permission_handler`. Later: a Vosk plugin and `record`.
+In use: `audio_service`, `just_audio`, `volume_controller` (probe channel 3), `sqflite` (chosen over drift: plain SQL, no code generation; tests use `sqflite_common_ffi`), `path_provider`, `path`, `csv`, `saf_util` + `saf_stream` (folder import via Android's Storage Access Framework, chosen over `file_picker`, which can't read a picked folder on Android 11+), `fsrs`, `async`, `url_launcher`, `device_info_plus`, `package_info_plus`; AI app only: `http` (Claude and Azure), `record` (microphone). Later: a Vosk plugin.
 
 ## Audio sources
 

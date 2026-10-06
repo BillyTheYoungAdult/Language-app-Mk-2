@@ -32,8 +32,28 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        // The name under the app's icon (used in AndroidManifest.xml).
-        manifestPlaceholders["appLabel"] = "Vocab Trainer"
+        // The name under the app's icon is appName + labelSuffix (see
+        // AndroidManifest.xml): the flavor gives the name, debug builds add
+        // " (dev)".
+        manifestPlaceholders["labelSuffix"] = ""
+    }
+
+    // Two versions of the app from one codebase (see "Commands" in
+    // CLAUDE.md). Each has its own app ID, so both can be installed at once,
+    // and its own extra code and permissions in src/ai/ or src/plain/.
+    flavorDimensions += "features"
+    productFlavors {
+        create("ai") {
+            dimension = "features"
+            // Keeps the original app ID, so the existing install (and its
+            // decks) became the AI app.
+            manifestPlaceholders["appName"] = "Vocab Trainer AI"
+        }
+        create("plain") {
+            dimension = "features"
+            applicationIdSuffix = ".plain"
+            manifestPlaceholders["appName"] = "Vocab Trainer"
+        }
     }
 
     signingConfigs {
@@ -53,10 +73,11 @@ android {
         }
         debug {
             // Development builds (F5 / flutter run) install as a separate app,
-            // "Vocab Trainer (dev)", so they never clash with the real app or
-            // touch its data. They're signed with this laptop's debug key.
+            // e.g. "Vocab Trainer AI (dev)", so they never clash with the real
+            // app or touch its data. They're signed with this laptop's debug
+            // key.
             applicationIdSuffix = ".debug"
-            manifestPlaceholders["appLabel"] = "Vocab Trainer (dev)"
+            manifestPlaceholders["labelSuffix"] = " (dev)"
         }
     }
 }
@@ -65,7 +86,8 @@ android {
 // the wrong key), so stop with a clear message instead. Debug builds don't
 // need the key and aren't affected.
 gradle.taskGraph.whenReady {
-    val buildingRelease = allTasks.any { it.name == "assembleRelease" || it.name == "bundleRelease" }
+    // e.g. assembleAiRelease, bundlePlainRelease.
+    val buildingRelease = allTasks.any { it.name.matches(Regex("(assemble|bundle)\\w*Release")) }
     if (buildingRelease && !keyPropertiesFile.exists()) {
         throw GradleException(
             "Release builds need android/key.properties with the signing key's " +

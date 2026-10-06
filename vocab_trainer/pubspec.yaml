@@ -53,6 +53,8 @@ dependencies:
   url_launcher: ^6.3.3
   device_info_plus: ^13.3.0
   package_info_plus: ^10.2.2
+  http: ^1.6.0
+  record: ^7.1.1
 
 dev_dependencies:
   flutter_test:
@@ -71,6 +73,10 @@ dev_dependencies:
 
 # The following section is specific to Flutter packages.
 flutter:
+
+  # There are two versions of the app (Android "flavors"): plain and ai. A
+  # plain `flutter run` builds the plain one; see "Commands" in CLAUDE.md.
+  default-flavor: plain
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in

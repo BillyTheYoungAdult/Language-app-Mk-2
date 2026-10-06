@@ -54,6 +54,17 @@ void main() {
       }
     }
 
+    /// Settles at least once, then until [done] (giving up after 100
+    /// rounds): saving to the real database can take longer than one
+    /// [settle] when the laptop is busy. (At least once, so the screen
+    /// always redraws before the next tap.)
+    Future<void> settleUntil(bool Function() done) async {
+      var rounds = 0;
+      do {
+        await settle();
+      } while (!done() && ++rounds < 100);
+    }
+
     await tester.pumpWidget(
       MaterialApp(
         home: ImportScreen(library: library, settings: settings),
@@ -82,7 +93,7 @@ void main() {
     // Add it without a code: it gets a made-up one, and the box shows the
     // name.
     await tester.tap(find.text('Add'));
-    await settle();
+    await settleUntil(() => box().controller!.text == 'Klingon');
     expect(find.text('Custom language'), findsNothing);
     expect(box().controller!.text, 'Klingon');
     expect(settings.customLanguages, {'qaa': 'Klingon'});

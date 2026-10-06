@@ -21,11 +21,15 @@ final now = DateTime.utc(2026, 10, 1, 12);
 class FakeRecorder implements ReviewRecorder {
   final reviews = <String>[];
 
+  /// The AI score passed with each review (null when there wasn't one).
+  final aiScores = <double?>[];
+
   @override
-  Future<VocabCard> record(
-      VocabCard card, Grade grade, DateTime reviewedAt) async {
+  Future<VocabCard> record(VocabCard card, Grade grade, DateTime reviewedAt,
+      {double? aiScore}) async {
     reviews.add('card ${card.id}: ${grade.rating.name} via '
         '${grade.via.name} at ${reviewedAt.toIso8601String()}');
+    aiScores.add(aiScore);
     final wait = grade.rating == Rating.again
         ? const Duration(seconds: 10)
         : const Duration(days: 1);
@@ -398,6 +402,49 @@ void main() {
     audio.finish();
 
     expect(c.phase, SessionPhase.yourTurn);
+  });
+
+  group('commands for an automatic grader', () {
+    test('HoldTurn stops the countdown; EndTurn plays the answer', () async {
+      final c = await atYourTurn();
+      expect(c.countdownRemaining, 4);
+      await c.handle(const HoldTurn());
+      expect(c.countdownRemaining, isNull);
+      timer!.fire(); // The cancelled countdown does nothing.
+      expect(c.phase, SessionPhase.yourTurn);
+      await c.handle(const EndTurn());
+      expect(c.phase, SessionPhase.answerPlaying);
+      expect(audio.calls.last, 'play a1');
+    });
+
+    test('HoldTurn and EndTurn do nothing outside your turn', () async {
+      final c = make();
+      await c.start();
+      await c.handle(const EndTurn());
+      await c.handle(const HoldTurn());
+      expect(c.phase, SessionPhase.promptPlaying);
+      expect(audio.calls, ['play p1']);
+    });
+
+    test('an AttemptScore is saved with the card\'s review, whoever grades',
+        () async {
+      final c = await atAnswerPlayed();
+      await c.handle(const AttemptScore(1, 72));
+      await c.handle(const AttemptScore(2, 10)); // Another card's: ignored.
+      await c.handle(correct);
+      expect(recorder.aiScores, [72]);
+      // The next card starts without one.
+      await playAndGrade(c, correct);
+      expect(recorder.aiScores, [72, null]);
+    });
+
+    test('a grade for another card is ignored', () async {
+      final c = await atAnswerPlayed();
+      await c.handle(const Grade(Rating.good, InputMethod.ai, forCard: 2));
+      expect(recorder.reviews, isEmpty);
+      await c.handle(const Grade(Rating.good, InputMethod.ai, forCard: 1));
+      expect(recorder.reviews.single, startsWith('card 1: good via ai'));
+    });
   });
 
   group('end-of-session counts', () {

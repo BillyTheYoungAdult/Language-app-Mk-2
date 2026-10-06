@@ -1,0 +1,25 @@
+{
+  // The two versions of the app, for F5 / Run and Debug. Pick one in the
+  // dropdown at the top of the Run and Debug panel.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Vocab Trainer AI (dev)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/vocab_trainer",
+      "program": "lib/main_ai.dart",
+      // The keys are read when the app is built: after editing
+      // ai_keys.json, stop and start the app again.
+      "toolArgs": ["--flavor", "ai", "--dart-define-from-file=ai_keys.json"]
+    },
+    {
+      "name": "Vocab Trainer (dev)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/vocab_trainer",
+      "program": "lib/main.dart",
+      "toolArgs": ["--flavor", "plain"]
+    }
+  ]
+}

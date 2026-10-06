@@ -1,11 +1,25 @@
 // Tests the button mapping: defaults, lookups, changes and saving.
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vocab_trainer/add_ons/add_on.dart';
 import 'package:vocab_trainer/controls/button_mapping.dart';
+import 'package:vocab_trainer/session/command_sources.dart';
+import 'package:vocab_trainer/session/commands.dart';
 
 void main() {
   const volumeUp = ButtonPress(PhysicalButton.volumeUp);
   const playDouble = ButtonPress(PhysicalButton.playPause, PressCount.double);
+
+  test('Done speaking: offered only when an add-on asks; ends your turn', () {
+    expect(<AddOn>[].controls, ControlAction.core);
+    expect(ControlAction.core, isNot(contains(ControlAction.doneSpeaking)));
+    expect(MediaButtonCommandSource.toCommand(ControlAction.doneSpeaking),
+        isA<EndTurn>());
+    final m = ButtonMapping.defaults.withAssignment(
+        ControlAction.doneSpeaking, const ButtonPress(PhysicalButton.next));
+    expect(ButtonMapping.decode(m.encode()).pressFor(ControlAction.doneSpeaking),
+        const ButtonPress(PhysicalButton.next));
+  });
 
   test('defaults: play/pause, volume up = correct, volume down = wrong', () {
     const m = ButtonMapping.defaults;

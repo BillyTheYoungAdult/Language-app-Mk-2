@@ -11,10 +11,19 @@ import '../controls/press_detector.dart';
 import '../data/settings.dart';
 
 class ButtonsScreen extends StatefulWidget {
-  const ButtonsScreen({super.key, required this.settings, required this.handler});
+  const ButtonsScreen({
+    super.key,
+    required this.settings,
+    required this.handler,
+    this.actions = ControlAction.core,
+  });
 
   final Settings settings;
   final AppAudioHandler handler;
+
+  /// The commands to offer: the core four, plus any an add-on uses (e.g.
+  /// Done speaking in the AI app).
+  final List<ControlAction> actions;
 
   @override
   State<ButtonsScreen> createState() => _ButtonsScreenState();
@@ -64,7 +73,7 @@ class _ButtonsScreenState extends State<ButtonsScreen> {
   /// "Map commands": every action in turn, saved only at the end.
   Future<void> _mapCommands() async {
     final walk = MappingWalk(widget.settings.buttonMapping);
-    for (final action in ControlAction.values) {
+    for (final action in widget.actions) {
       if (!mounted) return;
       final result = await _capture(
         action,
@@ -130,7 +139,7 @@ class _ButtonsScreenState extends State<ButtonsScreen> {
                   child: const Text('Map commands'),
                 ),
               ),
-              for (final action in ControlAction.values)
+              for (final action in widget.actions)
                 ListTile(
                   enabled: enabled,
                   title: Text(action.label),
@@ -321,13 +330,13 @@ class _CaptureScreenState extends State<_CaptureScreen> {
           ],
           const SizedBox(height: 32),
           const Divider(),
-          if (action == ControlAction.replay) ...[
+          if (action.optional) ...[
             OutlinedButton(
               onPressed: () => Navigator.of(context).pop(const _Assign(null)),
               child: const Text('I don\'t need this'),
             ),
             const SizedBox(height: 4),
-            const Text('Replay card stays on the session screen only.'),
+            Text('${action.label} stays on the session screen only.'),
           ] else if (widget.canKeep)
             TextButton(
               onPressed: () => Navigator.of(context).pop(const _KeepCurrent()),

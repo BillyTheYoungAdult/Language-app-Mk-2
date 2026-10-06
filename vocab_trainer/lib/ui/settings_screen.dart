@@ -1,7 +1,9 @@
-// The settings screen. Every change is saved straight away.
+// The settings screen. Every change is saved straight away. Add-ons can add
+// a section of their own at the end (the AI app's "AI features").
 
 import 'package:flutter/material.dart';
 
+import '../add_ons/add_on.dart';
 import '../data/models.dart';
 import '../data/settings.dart';
 
@@ -10,6 +12,7 @@ class SettingsScreen extends StatelessWidget {
     super.key,
     required this.settings,
     required this.buildButtons,
+    this.addOns = const [],
   });
 
   final Settings settings;
@@ -17,6 +20,9 @@ class SettingsScreen extends StatelessWidget {
   /// Builds the Customise buttons screen (it needs the audio handler, which
   /// this screen doesn't).
   final WidgetBuilder buildButtons;
+
+  /// Add-ons whose settings sections are shown at the end.
+  final List<AddOn> addOns;
 
   @override
   Widget build(BuildContext context) {
@@ -27,7 +33,7 @@ class SettingsScreen extends StatelessWidget {
         listenable: settings,
         builder: (context, _) => ListView(
           children: [
-            const _Heading('Buttons'),
+            const SettingsHeading('Buttons'),
             ListTile(
               title: const Text('Customise buttons'),
               subtitle: const Text(
@@ -36,8 +42,8 @@ class SettingsScreen extends StatelessWidget {
               onTap: () => Navigator.of(context)
                   .push(MaterialPageRoute<void>(builder: buildButtons)),
             ),
-            const _Heading('Sessions'),
-            _SliderTile(
+            const SettingsHeading('Sessions'),
+            SettingsSlider(
               title: 'Cards per session',
               valueLabel: '${settings.cardsPerSession}',
               value: settings.cardsPerSession,
@@ -53,19 +59,12 @@ class SettingsScreen extends StatelessWidget {
               value: settings.continuousReview,
               onChanged: settings.setContinuousReview,
             ),
-            ListTile(
-              title: const Text('Review order'),
-              subtitle: const Text('Which due cards come first'),
-              trailing: DropdownButton<ReviewOrder>(
-                value: settings.reviewOrder,
-                onChanged: (order) {
-                  if (order != null) settings.setReviewOrder(order);
-                },
-                items: [
-                  for (final order in ReviewOrder.values)
-                    DropdownMenuItem(value: order, child: Text(order.label)),
-                ],
-              ),
+            SettingsDropdown<ReviewOrder>(
+              title: 'Review order',
+              description: 'Which due cards come first.',
+              value: settings.reviewOrder,
+              options: {for (final o in ReviewOrder.values) o: o.label},
+              onChanged: settings.setReviewOrder,
             ),
             SwitchListTile(
               title: const Text('Auto-play the answer'),
@@ -85,7 +84,7 @@ class SettingsScreen extends StatelessWidget {
               value: settings.gradeAnytime,
               onChanged: settings.setGradeAnytime,
             ),
-            _SliderTile(
+            SettingsSlider(
               title: 'Countdown',
               valueLabel: '${settings.countdownSeconds} s',
               value: settings.countdownSeconds,
@@ -94,7 +93,7 @@ class SettingsScreen extends StatelessWidget {
               enabled: settings.autoPlay,
               onChanged: settings.setCountdownSeconds,
             ),
-            const _Heading('Workload warning'),
+            const SettingsHeading('Workload warning'),
             SwitchListTile(
               title: const Text('Warn before learning more'),
               subtitle: const Text(
@@ -102,7 +101,7 @@ class SettingsScreen extends StatelessWidget {
               value: settings.workloadWarning,
               onChanged: settings.setWorkloadWarning,
             ),
-            _SliderTile(
+            SettingsSlider(
               title: 'Warn at',
               valueLabel: '${settings.warningThreshold} reviews a day',
               value: settings.warningThreshold,
@@ -112,6 +111,7 @@ class SettingsScreen extends StatelessWidget {
               enabled: settings.workloadWarning,
               onChanged: settings.setWarningThreshold,
             ),
+            for (final addOn in addOns) ?addOn.buildSettings(context),
           ],
         ),
       ),
@@ -119,8 +119,9 @@ class SettingsScreen extends StatelessWidget {
   }
 }
 
-class _Heading extends StatelessWidget {
-  const _Heading(this.text);
+/// A section heading in Settings, e.g. "Sessions".
+class SettingsHeading extends StatelessWidget {
+  const SettingsHeading(this.text, {super.key});
 
   final String text;
 
@@ -135,9 +136,69 @@ class _Heading extends StatelessWidget {
       );
 }
 
+/// A setting chosen from a list, with the list on its own full-width line
+/// under the title. (Squeezed in at the end of the title's line, a long
+/// choice such as "Chinese (Mandarin, Simplified)" doesn't fit on a small
+/// phone with large text, and the screen fails to draw.)
+class SettingsDropdown<T> extends StatelessWidget {
+  const SettingsDropdown({
+    super.key,
+    required this.title,
+    this.description,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+    this.enabled = true,
+  });
+
+  final String title;
+  final String? description;
+
+  /// The current choice; null shows nothing chosen.
+  final T? value;
+
+  /// Each choice and its label, in the order shown.
+  final Map<T, String> options;
+  final ValueChanged<T> onChanged;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      enabled: enabled,
+      title: Text(title),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (description != null) Text(description!),
+          DropdownButton<T>(
+            isExpanded: true, // As wide as the screen allows, no wider.
+            value: value,
+            onChanged: enabled
+                ? (choice) {
+                    if (choice != null) onChanged(choice);
+                  }
+                : null,
+            items: [
+              for (final MapEntry(key: choice, value: label)
+                  in options.entries)
+                DropdownMenuItem(
+                  value: choice,
+                  // Cut short with "…" rather than overflow.
+                  child: Text(label, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// A setting with a whole-number slider underneath its title.
-class _SliderTile extends StatelessWidget {
-  const _SliderTile({
+class SettingsSlider extends StatelessWidget {
+  const SettingsSlider({
+    super.key,
     required this.title,
     required this.valueLabel,
     required this.value,

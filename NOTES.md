@@ -20,7 +20,11 @@ The first build, or the first after adding packages, is slow because of the down
 
 An Android app is a single file, an **APK**. You can install it on any Android phone without developer mode:
 
-1. **Build it** on the laptop, from `vocab_trainer/`: `flutter build apk --release`. The file appears at `vocab_trainer/build/app/outputs/flutter-apk/app-release.apk`. The first build takes a while; later ones are quicker.
+1. **Build it** on the laptop, from `vocab_trainer/`. There are two apps (see "AI features: two apps from one codebase"):
+   - Plain: `flutter build apk --release --flavor plain`, giving `build/app/outputs/flutter-apk/app-plain-release.apk`.
+   - AI: `flutter build apk --release --flavor ai -t lib/main_ai.dart --dart-define-from-file=ai_keys.json`, giving `app-ai-release.apk`. This copy contains your API keys.
+
+   The first build takes a while; later ones are quicker.
 2. **Get the file onto the phone** by any route:
    - A USB cable, in "File transfer" mode: copy it into the phone's Download folder.
    - Email or a messaging app: send it to yourself or the other person.
@@ -528,3 +532,95 @@ media session ─► AppAudioHandler.inputs ─► PressDetector ─► ButtonPr
 - **A stand-in value (Custom…):** the language list holds `LanguageOption`s, so "Custom…" is one too, a fake one. `identical(option, _custom)` asks "is this that exact object?" (Python's `is`), so picking it opens the Custom box instead of choosing a language.
 - **`late final`:** the Custom box's name field is created the first time it's used, when `widget` (and so the typed text) is available. Like `functools.cached_property` in Python.
 - **Settings as JSON:** custom languages are saved as one setting, `{"qaa": "Klingon"}`, with `jsonEncode`/`jsonDecode` (Python's `json.dumps`/`json.loads`). If it's ever unreadable, the app ignores it rather than refusing to open.
+
+## AI features: two apps from one codebase
+
+### The two apps
+
+| | Plain app | AI app |
+|---|---|---|
+| For | Someone who doesn't want AI | You and your testers |
+| Starts from | `lib/main.dart` | `lib/main_ai.dart` |
+| Android flavor | `plain` (the default) | `ai` |
+| App ID | `com.will.vocab_trainer.plain` | `com.will.vocab_trainer` (your original install, so your decks carried over) |
+| Name | Vocab Trainer | Vocab Trainer AI |
+| Internet, microphone | No (Android won't allow them) | Yes |
+
+Dev builds add `.debug` to the ID and " (dev)" to the name, as before. Both can be installed side by side.
+
+- **How the AI is kept out of the plain app.** All AI code is in `lib/ai/`. Nothing outside it refers to it except `main_ai.dart`, and `test/architecture_test.dart` fails if anything ever does. Dart's compiler only includes code that's reachable from the starting file, so none of it ends up in the plain app.
+- **The plug-in point** is an `AddOn` (`lib/add_ons/add_on.dart`). The core app asks each add-on for home-screen buttons, extra button commands, a Settings section, and whether it wants to join a session. The plain app has no add-ons; the AI app has one, `AiAddOn`. Python comparison: pytest plugins.
+- **Flavors** are Android's built-in way of making variants of one app. Each flavor can add files in `android/app/src/<flavor>/`, which are merged with `src/main/`. That's how only the AI app gets the internet and microphone permissions, and the microphone service.
+- **What's shared:** the packages only the AI uses (`http`, `record`) are listed in the one `pubspec.yaml`, because Dart has no optional packages. Their code is left out of the plain app's Dart, and without the permissions they can't do anything.
+
+### Running each one
+
+- **VS Code:** Run and Debug panel, then pick **Vocab Trainer AI (dev)** or **Vocab Trainer (dev)** in the dropdown, then F5. (`.vscode/launch.json`.)
+- **Terminal**, from `vocab_trainer/`:
+  - AI: `flutter run --flavor ai -t lib/main_ai.dart --dart-define-from-file=ai_keys.json`
+  - Plain: `flutter run` (or `--flavor plain`)
+- If the flavor and the starting file don't match, the app stops at once with a message saying which file to use.
+
+### AI: accounts and keys
+
+You need two accounts, and to put their keys in `vocab_trainer/ai_keys.json`. That file is git-ignored; `ai_keys.example.json` shows the layout.
+
+1. **Anthropic (Claude), for writing word lists.** Sign up at console.anthropic.com. It's separate from a Claude subscription, though you can use the same email.
+   - Buy a few pounds of credit and leave **auto-reload off**, so the most you can spend is what's there.
+   - Create an API key and paste it as `ANTHROPIC_API_KEY`.
+2. **Azure AI Speech, for audio and pronunciation.** Sign up at portal.azure.com (it asks for a card to check who you are).
+   - Create a **Speech** resource on the **Free (F0)** tier, in a region near you (e.g. UK South).
+   - From its "Keys and Endpoint" page, paste **Key 1** as `AZURE_SPEECH_KEY` and the **region** as `AZURE_SPEECH_REGION`, written as in the portal's endpoint, e.g. `uksouth`.
+   - The free tier gives about 500,000 characters of text-to-speech and 5 hours of speech recognition a month. It stops, rather than charging, when that runs out.
+3. **Restart the AI app** after editing the file: the keys are built in when the app starts from scratch, so hot reload won't pick them up. Settings → AI features shows "Key added" for each.
+
+Prices and allowances change; check them when you sign up. The keys end up inside every copy of the AI app you give out, so someone determined could dig them out. The limits above cap what that could cost. Before any public release, the keys move to a small server.
+
+### Create with AI
+
+1. **Ask:** the language (the same picker as Import, Custom… included) and what you'd like, e.g. "20 kitchen words for a beginner".
+2. **Claude writes it.** The app sends Claude the request with a JSON schema (the API calls this "structured outputs"), which guarantees the reply is a clean list of prompt/answer pairs plus a deck name. (The first version forced Claude to fill in a "tool" instead; current models refuse that, with a 400 error.) Prompts are in **Your language** (Settings → AI features, English (UK) by default).
+3. **Check it:** ✕ drops a pair. **Regenerate** asks again and shows Claude the old list so it writes a different one. **Change prompt** goes back with your request still there. **Import** carries on.
+4. **Audio:** Azure reads every prompt and answer aloud with a natural voice for each language. The free tier makes about 20 clips a minute, so a 20-word list (40 clips) takes about 2 minutes. When Azure says "too many requests", the app waits and carries on.
+5. **Saved** exactly like an import (same audio check, same folders), with the text kept and the cards marked `ai`.
+
+### Pronunciation grading
+
+Turn on **Grade my pronunciation** in Settings → AI features. The first time, a pop-up explains how it works (listening, knowing you've finished, Azure's 0–100 score, the pass mark, your buttons winning) with **Turn it on** or **Not now**; then it asks for the microphone. The ⓘ beside the setting shows the same explanation any time. In a session:
+
+| Moment | What happens |
+|---|---|
+| Your turn starts | The app listens (phone mic only, so Bluetooth headphones stay in music mode). "Listening…" |
+| You start speaking | Wait-for-silence mode: the countdown stops, so it now waits for you to finish. (The countdown is how long you have to *start*.) |
+| You stop for the "Silence before grading" time | The answer plays. In Press-a-button mode, a pause does nothing: press **Done speaking** (on screen, or the button you give it in Customise buttons). |
+| Meanwhile | Your recording goes to Azure with the card's answer text; it scores 0–100. "Pronunciation 82 · counts as correct" (at or above the pass mark, 60 by default). |
+| The answer has played | After about 1.5 s, the AI's grade counts. Press your own grade before then and yours counts instead (the AI's score is still saved beside it, to compare later). |
+
+- **15 seconds** is the most it ever listens.
+- **When it can't grade**, it says why and leaves grading to you: the card has no answer text (imported decks without the text column), the language has no real code, the microphone isn't allowed, or there's no internet.
+- **With the screen locked**, Android only lets an app record while it shows a "microphone" notification. The AI app starts one (`MicService.kt`) for sessions with grading on, and stops it after.
+- **How it hears you** (`speech_detector.dart`): the sound is cut into 20 ms slices, and a slice counts as speech when it's well above the room's background noise. Three slices in a row (60 ms) start "speaking", so a click doesn't count.
+
+### The files
+
+| File | What it does |
+|---|---|
+| `lib/app.dart` | Starts the app (both versions); was `main.dart`. |
+| `lib/main.dart`, `lib/main_ai.dart` | The two starting files. |
+| `lib/add_ons/add_on.dart` | The plug-in point. |
+| `lib/ui/language_picker.dart` | The language box with Custom…, now shared by Import and Create with AI. |
+| `lib/ai/ai_add_on.dart` | Plugs the AI features in. |
+| `lib/ai/ai_keys.dart`, `ai_settings.dart`, `ai_settings_section.dart` | Keys, settings, and their Settings section. |
+| `lib/ai/claude_client.dart` | Asks Claude for a list. |
+| `lib/ai/azure_speech.dart` | Voices, text-to-speech, pronunciation scores. |
+| `lib/ai/create_screen.dart`, `ai_card_source.dart` | Create with AI, and saving its cards. |
+| `lib/ai/microphone.dart`, `speech_detector.dart`, `wav.dart` | Listening, finding speech, packaging it for Azure. |
+| `lib/ai/pronunciation_grader.dart` | The grader's part in a session. |
+| `android/app/src/ai/`, `src/plain/` | Each app's extra Android bits (permissions; the AI app's microphone service). |
+
+### Dart ideas used here
+
+- **Two `main`s:** a Dart app starts from whichever file you name with `-t`, like running `python app_ai.py` versus `python app.py`, where both import the same modules.
+- **`String.fromEnvironment`:** a value fixed when the app is built (from `--dart-define-from-file`), a bit like reading an environment variable, except it's baked into the app rather than read when it runs.
+- **Fake web servers in tests:** `MockClient` from package:http answers requests with whatever the test says, like `responses` or `unittest.mock` in Python, so the tests never go online or need keys.
+- **Commands, not calls:** the grader never tells the session what to do directly; it sends `HoldTurn`, `EndTurn`, `AttemptScore` and `Grade` like any button would. So the session's rules stay in one place, and the grader can be tested with the real session controller.

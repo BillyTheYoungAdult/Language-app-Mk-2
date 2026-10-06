@@ -1,0 +1,16 @@
+<!-- The AI app's additions to src/main/AndroidManifest.xml (Android merges the
+     two when building the "ai" flavor). The plain app has none of these. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Claude and Azure are online services. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Pronunciation grading: the microphone (the record package also asks
+         for this), and a microphone service so it works with the screen
+         locked. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <application>
+        <service android:name=".MicService"
+            android:foregroundServiceType="microphone"
+            android:exported="false"/>
+    </application>
+</manifest>

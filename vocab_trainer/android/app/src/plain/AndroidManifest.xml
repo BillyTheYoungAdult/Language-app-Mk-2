@@ -1,0 +1,9 @@
+<!-- The plain app's changes to src/main/AndroidManifest.xml (Android merges
+     the two when building the "plain" flavor). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- The record package (used only by the AI features) asks for the
+         microphone in its own manifest. The plain app never records, so take
+         the permission back out. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove"/>
+</manifest>

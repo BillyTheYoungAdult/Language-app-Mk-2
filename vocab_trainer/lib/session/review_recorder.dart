@@ -7,8 +7,10 @@ import '../scheduling/card_scheduler.dart';
 import 'commands.dart';
 
 abstract class ReviewRecorder {
-  /// Records a grade and returns the card with its new schedule.
-  Future<VocabCard> record(VocabCard card, Grade grade, DateTime reviewedAt);
+  /// Records a grade and returns the card with its new schedule. [aiScore]
+  /// is an automatic grader's score for this attempt, if there was one.
+  Future<VocabCard> record(VocabCard card, Grade grade, DateTime reviewedAt,
+      {double? aiScore});
 }
 
 /// The real recorder: works out the card's next schedule with FSRS, then
@@ -20,8 +22,8 @@ class ReviewService implements ReviewRecorder {
   final CardScheduler _scheduler;
 
   @override
-  Future<VocabCard> record(
-      VocabCard card, Grade grade, DateTime reviewedAt) async {
+  Future<VocabCard> record(VocabCard card, Grade grade, DateTime reviewedAt,
+      {double? aiScore}) async {
     final schedule = _scheduler.review(
       cardId: card.id,
       current: card.schedule,
@@ -33,6 +35,7 @@ class ReviewService implements ReviewRecorder {
       rating: grade.rating.value,
       reviewedAt: reviewedAt,
       inputMethod: grade.via.name,
+      aiScore: aiScore,
       schedule: schedule,
     );
     return card.withSchedule(schedule);

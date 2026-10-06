@@ -89,7 +89,8 @@ class CardStore {
   }
 
   /// Logs one graded attempt. [rating] is the FSRS rating's number
-  /// (1 = again ... 4 = easy); [inputMethod] is e.g. 'button'.
+  /// (1 = again ... 4 = easy); [inputMethod] is e.g. 'button'; [aiScore] is
+  /// an automatic grader's score for the attempt (0–100), if there was one.
   ///
   /// [executor] lets [recordReview] run this inside its transaction.
   Future<void> insertReview({
@@ -97,6 +98,7 @@ class CardStore {
     required int rating,
     required DateTime reviewedAt,
     required String inputMethod,
+    double? aiScore,
     DatabaseExecutor? executor,
   }) =>
       (executor ?? _db).insert('reviews', {
@@ -104,6 +106,7 @@ class CardStore {
         'rating': rating,
         'reviewed_at': toDbTime(reviewedAt),
         'input_method': inputMethod,
+        'ai_score': aiScore,
       });
 
   /// Logs a review and saves the card's new schedule together: both or
@@ -113,6 +116,7 @@ class CardStore {
     required int rating,
     required DateTime reviewedAt,
     required String inputMethod,
+    double? aiScore,
     required CardSchedule schedule,
   }) =>
       _db.transaction((txn) async {
@@ -121,6 +125,7 @@ class CardStore {
           rating: rating,
           reviewedAt: reviewedAt,
           inputMethod: inputMethod,
+          aiScore: aiScore,
           executor: txn,
         );
         await txn.update('cards', schedule.toColumns(),

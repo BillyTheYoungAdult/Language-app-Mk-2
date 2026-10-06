@@ -43,3 +43,7 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# The AI app's API keys (see NOTES.md, "AI: accounts and keys"). Never commit
+# them; ai_keys.example.json shows the layout.
+/ai_keys.json

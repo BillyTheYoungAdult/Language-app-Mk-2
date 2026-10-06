@@ -5,6 +5,7 @@
 
 import 'package:flutter/material.dart';
 
+import '../add_ons/add_on.dart';
 import '../data/deck_library.dart';
 import '../data/languages.dart';
 import '../data/models.dart';
@@ -23,6 +24,7 @@ class DecksScreen extends StatefulWidget {
     required this.queues,
     required this.guard,
     required this.settings,
+    this.homeActions = const [],
     required this.buildProbe,
     required this.buildSettings,
     required this.buildButtons,
@@ -33,6 +35,9 @@ class DecksScreen extends StatefulWidget {
   final StudyQueues queues;
   final WorkloadGuard guard;
   final Settings settings;
+
+  /// Add-ons' buttons, shown above Import (e.g. "Create with AI").
+  final List<HomeAction> homeActions;
 
   /// Build the other screens. Passed in from main.dart, so these screens
   /// don't need to know about the audio handler.
@@ -205,15 +210,33 @@ class _DecksScreenState extends State<DecksScreen> {
           ],
         ),
         body: _buildBody(snapshot),
-        floatingActionButton: FloatingActionButton.extended(
-          onPressed: () => _open(
-            (_) => ImportScreen(
-              library: widget.library,
-              settings: widget.settings,
+        floatingActionButton: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            for (final action in widget.homeActions) ...[
+              FloatingActionButton.extended(
+                // Each floating button on a screen needs its own tag (it's
+                // used for animating between screens).
+                heroTag: action.label,
+                onPressed: () => _open(action.buildScreen),
+                icon: Icon(action.icon),
+                label: Text(action.label),
+              ),
+              const SizedBox(height: 12),
+            ],
+            FloatingActionButton.extended(
+              heroTag: 'Import',
+              onPressed: () => _open(
+                (_) => ImportScreen(
+                  library: widget.library,
+                  settings: widget.settings,
+                ),
+              ),
+              icon: const Icon(Icons.folder_open),
+              label: const Text('Import'),
             ),
-          ),
-          icon: const Icon(Icons.folder_open),
-          label: const Text('Import'),
+          ],
         ),
       ),
     );
@@ -233,6 +256,9 @@ class _DecksScreenState extends State<DecksScreen> {
     }
     final dueAll = data.dueAll;
     return ListView(
+      // Room at the bottom, so the floating buttons don't cover the last
+      // deck.
+      padding: const EdgeInsets.only(bottom: 160),
       children: [
         Padding(
           padding: const EdgeInsets.all(12),

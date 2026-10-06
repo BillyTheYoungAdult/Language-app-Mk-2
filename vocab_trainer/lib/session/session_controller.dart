@@ -20,6 +20,11 @@
 // Replay restarts the card from its prompt. Which card comes next is up to
 // the SessionQueue (wrong cards come back); when it has nothing left, the
 // session is finished.
+//
+// For an automatic grader (the AI app's pronunciation grader): HoldTurn
+// stops the countdown while you're still answering, EndTurn plays the answer
+// (like play during "your turn"), and AttemptScore attaches a score to the
+// card's review, whoever grades it.
 
 import 'dart:async';
 
@@ -93,6 +98,10 @@ class SessionController extends ChangeNotifier {
   /// press can't grade the next card by accident.
   bool _grading = false;
 
+  /// An automatic grader's score for the current card (see [AttemptScore]),
+  /// saved with its review.
+  double? _attemptScore;
+
   bool _allowEarlyGrades;
 
   /// The "grade at any time" setting. Can change mid-session (the session
@@ -163,6 +172,15 @@ class SessionController extends ChangeNotifier {
         await _replayCard();
       case Grade():
         await _grade(command);
+      case HoldTurn():
+        if (_phase == SessionPhase.yourTurn && _countdown != null) {
+          _cancelCountdown();
+          notifyListeners();
+        }
+      case EndTurn():
+        if (_phase == SessionPhase.yourTurn) await _playAnswer();
+      case AttemptScore(:final cardId, :final score):
+        if (cardId == _current?.id) _attemptScore = score;
     }
   }
 
@@ -199,6 +217,7 @@ class SessionController extends ChangeNotifier {
   Future<void> _grade(Grade grade) async {
     if (!canGrade) return; // Too early (a stray press), or already grading.
     final card = _current!;
+    if (grade.forCard != null && grade.forCard != card.id) return; // Too late.
     // Close the gate at once, so a second quick press can't grade twice.
     _grading = true;
     _answerHeard = false;
@@ -211,7 +230,8 @@ class SessionController extends ChangeNotifier {
     // but it was learned this session, so it stays in _learnedIds only.
     (card.isNew ? _learnedIds : _reviewedIds).add(card.id);
     try {
-      final updated = await _recorder.record(card, grade, _clock());
+      final updated = await _recorder.record(card, grade, _clock(),
+          aiScore: _attemptScore);
       _queue.graded(updated); // It may come back later this session.
       await _nextCard();
     } finally {
@@ -232,6 +252,7 @@ class SessionController extends ChangeNotifier {
     }
     _current = next;
     _cardsPlayed++;
+    _attemptScore = null;
     await _playPrompt();
   }
 

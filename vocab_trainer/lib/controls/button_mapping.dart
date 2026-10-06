@@ -59,11 +59,22 @@ enum ControlAction {
   playPause('Play/pause'),
   correct('Correct'),
   wrong('Wrong'),
-  replay('Replay card');
+  replay('Replay card'),
+
+  /// "I've finished answering": plays the answer. Only offered when an
+  /// add-on asks for it (the AI app's pronunciation grader).
+  doneSpeaking('Done speaking');
 
   const ControlAction(this.label);
 
   final String label;
+
+  /// The actions every version of the app offers.
+  static const core = [playPause, correct, wrong, replay];
+
+  /// Actions that are fine without a button (they're on screen), so their
+  /// capture screen offers "I don't need this".
+  bool get optional => this == replay || this == doneSpeaking;
 }
 
 class ButtonMapping {

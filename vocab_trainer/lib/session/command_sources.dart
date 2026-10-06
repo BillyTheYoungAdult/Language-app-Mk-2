@@ -69,6 +69,7 @@ class MediaButtonCommandSource implements CommandSource {
         ControlAction.correct => const Grade(Rating.good, InputMethod.button),
         ControlAction.wrong => const Grade(Rating.again, InputMethod.button),
         ControlAction.replay => const Replay(),
+        ControlAction.doneSpeaking => const EndTurn(),
         null => null,
       };
 }
