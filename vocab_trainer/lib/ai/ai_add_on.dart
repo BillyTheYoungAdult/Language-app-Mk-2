@@ -21,6 +21,8 @@ import 'claude_api.dart';
 import 'claude_client.dart';
 import 'create_screen.dart';
 import 'microphone.dart';
+import 'planner/course_writer.dart';
+import 'planner/deck_writer.dart';
 import 'planner/planner_client.dart';
 import 'planner/planner_screen.dart';
 import 'planner/planner_store.dart';
@@ -30,6 +32,7 @@ class AiAddOn extends AddOn {
   late final AppServices _app;
   late final AiSettings _settings;
   late final PlannerStore _planner;
+  late final CourseWriter _courseWriter;
   final Microphone _mic = PhoneMicrophone();
 
   /// Null when ai_keys.json has no key for them.
@@ -42,12 +45,22 @@ class AiAddOn extends AddOn {
     _app = app;
     _settings = await AiSettings.load(app.library.store);
     _planner = await PlannerStore.open(app.library.store.database);
+    DeckWriter? deckWriter;
     if (anthropicApiKey.isNotEmpty) {
       // One connection to Claude, shared by everything that asks it things.
       final api = ClaudeApi(apiKey: anthropicApiKey);
       _claude = ClaudeClient(api: api);
       _plannerClient = PlannerClient(api);
+      deckWriter = DeckWriter(api);
     }
+    // Lives as long as the app, so writing a course's decks carries on
+    // whichever screen is showing.
+    _courseWriter = CourseWriter(
+      store: _planner,
+      writer: deckWriter,
+      library: app.library,
+      settings: _settings,
+    );
     if (azureSpeechKey.isNotEmpty && azureSpeechRegion.isNotEmpty) {
       _azure = AzureSpeech(key: azureSpeechKey, region: azureSpeechRegion);
     }
@@ -61,6 +74,7 @@ class AiAddOn extends AddOn {
       build: (_) => PlannerScreen(
         store: _planner,
         client: _plannerClient,
+        writer: _courseWriter,
         library: _app.library,
       ),
     ),

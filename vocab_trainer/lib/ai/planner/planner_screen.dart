@@ -9,10 +9,14 @@
 //                    conversation) → Claude's reply saved exactly as received
 //   Create overview  the overview request → saved → PlannerClient.overview →
 //                    reply saved, overview saved with the course
-//   Accept           the course is marked accepted and its decks listed
-//                    (writing their words is stage 2)
+//   Accept           the course is marked accepted and its decks listed;
+//                    then the course writer writes each deck's words (stage
+//                    2), first to last, and the screen shows the course: a
+//                    description bubble and the decks (tap one to see it)
 // If Claude can't answer, your message is taken back off the end of the
 // chat and put back in the box, so nothing half-done is kept.
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 
@@ -20,7 +24,9 @@ import '../../data/deck_library.dart';
 import '../../data/languages.dart';
 import '../ai_keys.dart';
 import '../claude_api.dart';
+import 'course_deck_screen.dart';
 import 'course_overview.dart';
+import 'course_writer.dart';
 import 'effort.dart';
 import 'estimates.dart';
 import 'planner_client.dart';
@@ -31,6 +37,7 @@ class PlannerScreen extends StatefulWidget {
     super.key,
     required this.store,
     required this.client,
+    required this.writer,
     required this.library,
   });
 
@@ -38,6 +45,9 @@ class PlannerScreen extends StatefulWidget {
 
   /// Null without a Claude key (the screen says so).
   final PlannerClient? client;
+
+  /// Writes an accepted course's decks.
+  final CourseWriter writer;
 
   /// For counting the words you already have in the course's language.
   final DeckLibrary library;
@@ -67,18 +77,24 @@ class _PlannerScreenState extends State<PlannerScreen> {
   /// Cards you already have in the course's language (for the estimate).
   int _knownWords = 0;
 
+  /// An accepted course's decks, as the writer gets on with them.
+  List<CourseDeck> _decks = [];
+
   CourseOverview? get _overview => _course?.overview;
   EffortLevel get _currentEffort => _course?.effort ?? _effort;
   bool get _hasReply => _messages.any((m) => m.role == 'assistant');
+  bool get _accepted => _course?.status == CourseStatus.accepted;
 
   @override
   void initState() {
     super.initState();
+    widget.writer.addListener(_loadDecks);
     _load();
   }
 
   @override
   void dispose() {
+    widget.writer.removeListener(_loadDecks);
     _input.dispose();
     _inputFocus.dispose();
     super.dispose();
@@ -97,6 +113,17 @@ class _PlannerScreenState extends State<PlannerScreen> {
       _knownWords = known;
       _loading = false;
     });
+    await _loadDecks();
+    // Carry on writing any decks left waiting when the app was closed.
+    if (course != null && _accepted) unawaited(widget.writer.writeAll(course));
+  }
+
+  Future<void> _loadDecks() async {
+    final course = _course;
+    final decks = course == null || course.status != CourseStatus.accepted
+        ? <CourseDeck>[]
+        : await widget.store.courseDecks(course.id);
+    if (mounted) setState(() => _decks = decks);
   }
 
   /// Cards already in the app in [overview]'s language.
@@ -244,19 +271,32 @@ class _PlannerScreenState extends State<PlannerScreen> {
   }
 
   Future<void> _accept() async {
-    final course = _course!;
-    await widget.store.accept(course.id, course.overview!);
+    await widget.store.accept(_course!.id, _course!.overview!);
     await _reloadCourse();
+    await _loadDecks();
     if (!mounted) return;
+    // Write every deck's words, first to last, in the background.
+    unawaited(widget.writer.writeAll(_course!));
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text(
-          'Course accepted and saved. Writing the decks\' words isn\'t built '
-          'yet, so nothing more happens for now.',
+          'Course accepted. Claude is writing each deck\'s words now; tap a '
+          'deck to see it.',
         ),
       ),
     );
   }
+
+  void _openDeck(CourseDeck deck) => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => CourseDeckScreen(
+        store: widget.store,
+        writer: widget.writer,
+        course: _course!,
+        deckId: deck.id,
+      ),
+    ),
+  );
 
   void _keepChatting() {
     setState(() => _chatOpen = true);
@@ -297,6 +337,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
     setState(() {
       _course = null;
       _messages = [];
+      _decks = [];
       _error = null;
       _knownWords = 0;
       _input.clear();
@@ -343,7 +384,11 @@ class _PlannerScreenState extends State<PlannerScreen> {
           ? _buildChat(context)
           : Column(
               children: [
-                Expanded(child: _buildOverview(context, overview)),
+                Expanded(
+                  child: _accepted
+                      ? _buildCourse(context, overview)
+                      : _buildOverview(context, overview),
+                ),
                 _buildChatPanel(context),
               ],
             ),
@@ -532,7 +577,6 @@ class _PlannerScreenState extends State<PlannerScreen> {
   Widget _buildOverview(BuildContext context, CourseOverview overview) {
     final theme = Theme.of(context);
     final course = _course!;
-    final accepted = course.status == CourseStatus.accepted;
     final estimate = CourseEstimate.of(
       overview: overview,
       effort: course.effort,
@@ -571,45 +615,118 @@ class _PlannerScreenState extends State<PlannerScreen> {
         const SizedBox(height: 12),
         _buildEstimate(context, estimate, course.effort),
         const SizedBox(height: 16),
-        if (accepted)
-          Card(
-            color: theme.colorScheme.primaryContainer,
-            child: const Padding(
-              padding: EdgeInsets.all(12),
-              child: Text(
-                'Course accepted and saved. Nothing is being made: writing '
-                'every deck\'s words (and then their audio) is the next '
-                'stage of the planner, and isn\'t built yet.',
+        FilledButton(
+          onPressed: _busy ? null : _accept,
+          child: const Text('Accept'),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                onPressed: _busy || widget.client == null
+                    ? null
+                    : _createOverview,
+                child: const Text('Regenerate'),
               ),
             ),
-          )
-        else ...[
-          FilledButton(
-            onPressed: _busy ? null : _accept,
-            child: const Text('Accept'),
+            const SizedBox(width: 12),
+            Expanded(
+              child: TextButton(
+                onPressed: _keepChatting,
+                child: const Text('Keep chatting'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// An accepted course: its description (tap to expand), how the writing
+  /// is going, and its decks (tap one to see its words).
+  Widget _buildCourse(BuildContext context, CourseOverview overview) {
+    final theme = Theme.of(context);
+    final written = _decks.where((d) => d.status == DeckStatus.written).length;
+    final words = _decks.fold<int>(0, (sum, d) => sum + d.wordCount);
+    final cost = _decks.fold<double>(0, (sum, d) => sum + d.cost);
+    final writing = widget.writer.running;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: ExpansionTile(
+            title: Text(overview.title),
+            subtitle: Text(
+              [
+                overview.languageName,
+                overview.timeframe,
+                overview.pace,
+              ].where((s) => s.isNotEmpty).join(' · '),
+            ),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            children: [Text(overview.description)],
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: _busy || widget.client == null
-                      ? null
-                      : _createOverview,
-                  child: const Text('Regenerate'),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TextButton(
-                  onPressed: _keepChatting,
-                  child: const Text('Keep chatting'),
-                ),
-              ),
-            ],
+        ),
+        const SizedBox(height: 12),
+        Text(
+          writing
+              ? 'Claude is writing the words: $written of ${_decks.length} '
+                    'decks done'
+              : '$words words in ${_decks.length} decks',
+          style: theme.textTheme.titleSmall,
+        ),
+        if (writing) ...[
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: _decks.isEmpty ? null : written / _decks.length,
           ),
         ],
+        Text(
+          'Writing the words has cost ${formatDollars(cost)}. Audio comes '
+          'next (stage 3).',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        for (final deck in _decks) _buildCourseDeck(context, deck),
       ],
+    );
+  }
+
+  Widget _buildCourseDeck(BuildContext context, CourseDeck deck) {
+    final theme = Theme.of(context);
+    final status = switch (deck.status) {
+      DeckStatus.planned => 'Waiting',
+      DeckStatus.writing => 'Writing…',
+      DeckStatus.written =>
+        '${deck.wordCount} word${deck.wordCount == 1 ? '' : 's'}',
+      DeckStatus.failed => 'Couldn\'t write it',
+    };
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      child: ListTile(
+        title: Text('${deck.position + 1}. ${deck.title}'),
+        subtitle: Text(
+          '$status · about ${deck.targetWords} planned',
+          style: deck.status == DeckStatus.failed
+              ? TextStyle(color: theme.colorScheme.error)
+              : null,
+        ),
+        trailing: switch (deck.status) {
+          DeckStatus.writing => const SizedBox.square(
+            dimension: 20,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          DeckStatus.failed => TextButton(
+            onPressed: widget.writer.running
+                ? null
+                : () => widget.writer.rewrite(_course!, deck),
+            child: const Text('Retry'),
+          ),
+          _ => const Icon(Icons.chevron_right),
+        },
+        onTap: () => _openDeck(deck),
+      ),
     );
   }
 

@@ -78,13 +78,114 @@ class PlannerMessage {
   Map<String, Object> toApi() => {'role': role, 'content': content};
 }
 
+/// Where an accepted course's deck has got to (stage 2: its words; stage 3
+/// will add its audio).
+enum DeckStatus {
+  /// Waiting for its words to be written.
+  planned,
+  writing,
+
+  /// Words written (text only).
+  written,
+
+  /// Claude couldn't write it; see [CourseDeck.error].
+  failed,
+}
+
+/// A word Claude wrote for a deck, before it's saved.
+class WordDraft {
+  const WordDraft({
+    required this.prompt,
+    required this.answer,
+    required this.kind,
+    required this.guess,
+  });
+
+  /// In your language.
+  final String prompt;
+
+  /// In the language you're learning.
+  final String answer;
+
+  /// `word` or `phrase`.
+  final String kind;
+
+  /// Claude's guess at whether you know it already: `new`, `rusty` or
+  /// `known` (used by stage 4's Know / Practise / Don't know).
+  final String guess;
+}
+
+/// A saved word in a course's deck.
+class CourseWord extends WordDraft {
+  const CourseWord({
+    required this.id,
+    required super.prompt,
+    required super.answer,
+    required super.kind,
+    required super.guess,
+  });
+
+  final int id;
+}
+
+/// One deck of an accepted course.
+class CourseDeck {
+  const CourseDeck({
+    required this.id,
+    required this.courseId,
+    required this.position,
+    required this.title,
+    required this.topic,
+    required this.targetWords,
+    required this.mix,
+    required this.instructions,
+    required this.status,
+    required this.wordCount,
+    this.error,
+    this.model,
+    this.usage = const ClaudeUsage(),
+    this.duplicatesRemoved = 0,
+  });
+
+  final int id;
+  final int courseId;
+
+  /// 0 for the first deck to learn.
+  final int position;
+  final String title;
+  final String topic;
+  final int targetWords;
+  final String mix;
+
+  /// What the deck should include and avoid (editable).
+  final String instructions;
+  final DeckStatus status;
+
+  /// How many words it has now.
+  final int wordCount;
+
+  /// Why writing it failed, if it did.
+  final String? error;
+
+  /// The model that wrote it, and what that used.
+  final ClaudeModel? model;
+  final ClaudeUsage usage;
+
+  /// Words Claude wrote that were already in your collection or an earlier
+  /// deck, and so were left out.
+  final int duplicatesRemoved;
+
+  /// What writing it cost, in US dollars.
+  double get cost => model == null ? 0 : usage.cost(model!);
+}
+
 class PlannerStore {
   PlannerStore._(this._db);
 
   final Database _db;
 
   /// Bump when the tables below change, and add the upgrade to [open].
-  static const _version = 1;
+  static const _version = 2;
   static const _versionKey = 'ai_planner_schema_version';
 
   /// Opens the store, creating its tables the first time.
@@ -136,11 +237,41 @@ class PlannerStore {
             status TEXT NOT NULL,
             deck_id INTEGER REFERENCES decks(id) ON DELETE SET NULL
           )''');
-        await txn.insert('settings', {
-          'key': _versionKey,
-          'value': '$_version',
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
       });
+    }
+    if (version < 2) {
+      // Stage 2: each planned deck's words (text only until its audio is
+      // made), and what writing each deck cost.
+      await db.transaction((txn) async {
+        for (final column in [
+          'error TEXT',
+          'model TEXT',
+          'input_tokens INTEGER NOT NULL DEFAULT 0',
+          'output_tokens INTEGER NOT NULL DEFAULT 0',
+          'cache_read_tokens INTEGER NOT NULL DEFAULT 0',
+          'cache_write_tokens INTEGER NOT NULL DEFAULT 0',
+          'duplicates_removed INTEGER NOT NULL DEFAULT 0',
+        ]) {
+          await txn.execute('ALTER TABLE ai_course_decks ADD COLUMN $column');
+        }
+        await txn.execute('''
+          CREATE TABLE ai_course_words (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            course_deck_id INTEGER NOT NULL
+              REFERENCES ai_course_decks(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            prompt TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            guess TEXT NOT NULL
+          )''');
+      });
+    }
+    if (version < _version) {
+      await db.insert('settings', {
+        'key': _versionKey,
+        'value': '$_version',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     return PlannerStore._(db);
   }
@@ -222,6 +353,136 @@ class PlannerStore {
       ) ??
       0;
 
+  /// An accepted course's decks, first to learn first, with how many words
+  /// each has.
+  Future<List<CourseDeck>> courseDecks(int courseId) async {
+    final rows = await _db.rawQuery(
+      '''
+      SELECT d.*, COUNT(w.id) AS word_count
+      FROM ai_course_decks d
+      LEFT JOIN ai_course_words w ON w.course_deck_id = d.id
+      WHERE d.course_id = ?
+      GROUP BY d.id
+      ORDER BY d.position''',
+      [courseId],
+    );
+    return [for (final row in rows) _courseDeck(row)];
+  }
+
+  Future<CourseDeck> courseDeck(int id) async {
+    final rows = await _db.rawQuery(
+      '''
+      SELECT d.*, COUNT(w.id) AS word_count
+      FROM ai_course_decks d
+      LEFT JOIN ai_course_words w ON w.course_deck_id = d.id
+      WHERE d.id = ?
+      GROUP BY d.id''',
+      [id],
+    );
+    return _courseDeck(rows.single);
+  }
+
+  /// A deck's words, in the order Claude wrote them.
+  Future<List<CourseWord>> words(int courseDeckId) async {
+    final rows = await _db.query(
+      'ai_course_words',
+      where: 'course_deck_id = ?',
+      whereArgs: [courseDeckId],
+      orderBy: 'position',
+    );
+    return [
+      for (final row in rows)
+        CourseWord(
+          id: row['id'] as int,
+          prompt: row['prompt'] as String,
+          answer: row['answer'] as String,
+          kind: row['kind'] as String,
+          guess: row['guess'] as String,
+        ),
+    ];
+  }
+
+  /// The answers of every word in a course's decks, except [exceptDeckId]'s
+  /// (for checking a rewritten deck against all the others).
+  Future<List<String>> courseAnswers(int courseId, {int? exceptDeckId}) async {
+    final rows = await _db.rawQuery(
+      '''
+      SELECT w.answer FROM ai_course_words w
+      JOIN ai_course_decks d ON d.id = w.course_deck_id
+      WHERE d.course_id = ? AND d.id != ?''',
+      [courseId, exceptDeckId ?? -1],
+    );
+    return [for (final row in rows) row['answer'] as String];
+  }
+
+  Future<void> setDeckStatus(
+    int courseDeckId,
+    DeckStatus status, {
+    String? error,
+  }) => _db.update(
+    'ai_course_decks',
+    {'status': status.name, 'error': error},
+    where: 'id = ?',
+    whereArgs: [courseDeckId],
+  );
+
+  /// Replaces a deck's words with [words] (all at once, so a deck is never
+  /// half old, half new) and marks it written.
+  Future<void> saveDeckWords(
+    int courseDeckId,
+    List<WordDraft> words, {
+    required ClaudeModel? model,
+    required ClaudeUsage usage,
+    required int duplicatesRemoved,
+  }) => _db.transaction((txn) async {
+    await txn.delete(
+      'ai_course_words',
+      where: 'course_deck_id = ?',
+      whereArgs: [courseDeckId],
+    );
+    for (final (i, word) in words.indexed) {
+      await txn.insert('ai_course_words', {
+        'course_deck_id': courseDeckId,
+        'position': i,
+        'prompt': word.prompt,
+        'answer': word.answer,
+        'kind': word.kind,
+        'guess': word.guess,
+      });
+    }
+    await txn.update(
+      'ai_course_decks',
+      {
+        'status': DeckStatus.written.name,
+        'error': null,
+        'model': model?.id,
+        'input_tokens': usage.inputTokens,
+        'output_tokens': usage.outputTokens,
+        'cache_read_tokens': usage.cacheReadTokens,
+        'cache_write_tokens': usage.cacheWriteTokens,
+        'duplicates_removed': duplicatesRemoved,
+      },
+      where: 'id = ?',
+      whereArgs: [courseDeckId],
+    );
+  });
+
+  /// The ✕ on a word.
+  Future<void> removeWord(int wordId) =>
+      _db.delete('ai_course_words', where: 'id = ?', whereArgs: [wordId]);
+
+  /// "Edit deck": a new word count or instructions (rewrite to apply).
+  Future<void> updateDeck(
+    int courseDeckId, {
+    required int targetWords,
+    required String instructions,
+  }) => _db.update(
+    'ai_course_decks',
+    {'target_words': targetWords, 'instructions': instructions},
+    where: 'id = ?',
+    whereArgs: [courseDeckId],
+  );
+
   /// The course's chat, oldest first.
   Future<List<PlannerMessage>> messages(int courseId) async {
     final rows = await _db.query(
@@ -295,6 +556,31 @@ class PlannerStore {
       systemPrompt: row['system_prompt'] as String,
       createdAt: DateTime.parse(row['created_at'] as String),
       overview: overview == null ? null : CourseOverview.decode(overview),
+    );
+  }
+
+  static CourseDeck _courseDeck(Map<String, Object?> row) {
+    final model = row['model'] as String?;
+    return CourseDeck(
+      id: row['id'] as int,
+      courseId: row['course_id'] as int,
+      position: row['position'] as int,
+      title: row['title'] as String,
+      topic: row['topic'] as String,
+      targetWords: row['target_words'] as int,
+      mix: row['mix'] as String,
+      instructions: row['instructions'] as String,
+      status: DeckStatus.values.byName(row['status'] as String),
+      wordCount: row['word_count'] as int,
+      error: row['error'] as String?,
+      model: model == null ? null : ClaudeModel.byId(model),
+      usage: ClaudeUsage(
+        inputTokens: row['input_tokens'] as int,
+        outputTokens: row['output_tokens'] as int,
+        cacheReadTokens: row['cache_read_tokens'] as int,
+        cacheWriteTokens: row['cache_write_tokens'] as int,
+      ),
+      duplicatesRemoved: row['duplicates_removed'] as int,
     );
   }
 

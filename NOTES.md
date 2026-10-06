@@ -684,3 +684,43 @@ Three tables, created by the AI add-on (the plain app's database never has them)
 - `ai_courses`: status (planning or accepted), effort level, the frozen system prompt, the latest overview.
 - `ai_course_messages`: the chat, append-only, each turn's content as sent or received, and the tokens it used.
 - `ai_course_decks`: after Accept, each planned deck: position, title, topic, target words, mix, instructions, status.
+
+## Course planner, stage 2: writing the decks' words
+
+### What it does
+
+- **Accept** now starts Claude writing every deck's words, **one deck at a time, first to last**, in the background. The screen shows the course: its description in a bubble (tap to expand), progress ("3 of 8 decks done"), what writing has cost so far, and the decks with their status: *Waiting*, *Writing…*, *38 words*, or *Couldn't write it* with **Retry**.
+- If the app is closed part-way, it carries on with the remaining decks the next time the planner opens.
+- **Tap a deck** to see its words (answer large, prompt small), **✕** to drop one, how many duplicates were left out, and what it cost. **Edit deck** changes its word count or instructions (**Save**, or **Save and rewrite**); **Rewrite this deck** writes it again.
+- Words are **text only** for now; audio is stage 3.
+
+### Which file does what
+
+| File | Job |
+|---|---|
+| `lib/ai/planner/course_writer.dart` | Writes a course's decks in order, applies the duplicate check, saves the words; carries on after a restart; Retry and Rewrite |
+| `lib/ai/planner/deck_writer.dart` | The request that writes one deck, and the rules Claude follows |
+| `lib/ai/planner/duplicates.dart` | The duplicate check (plain code, no AI) |
+| `lib/ai/planner/course_deck_screen.dart` | One deck's words, Edit deck, Rewrite |
+| `lib/ai/planner/planner_store.dart` | Now also saves each deck's words and what writing it cost |
+| `lib/ai/planner/planner_screen.dart` | After Accept: the course view |
+
+### How one deck gets written
+
+1. **Course writer:** marks the deck *Writing…*, then gathers two lists: the answers on **every card you already have in the course's language** (from your decks), and the answers **already written for the course's other decks**.
+2. **Deck writer:** builds one request (a single question, not a conversation), in this order:
+   - **system:** the deck-writing rules (the same for every deck);
+   - **① the course description and your existing words**: identical for every deck of the course, so it's marked for caching, and from the second deck on it's read back at about a tenth of the price;
+   - **② the other decks' words** (changes every time, so it comes after the cached part);
+   - **③ this deck:** title, topic, about how many words, the mix, its instructions;
+   - **a schema:** the reply must be a list of words, each with `prompt`, `answer`, `kind` (word or phrase) and `guess` (new, rusty or known: Claude's guess at whether you know it, kept for stage 4's buttons).
+   - The model and effort come from the course's level (Balanced: Sonnet, medium).
+3. **Duplicate check:** each new answer is compared with both lists. Capitals, punctuation and the language's own leading article are ignored, so "La cuenta." matches "cuenta"; accents still count ("sí" isn't "si"). Articles are per language, because one language's article is another's word: Dutch "de" is "the", but Spanish "de nada" isn't "nada". Duplicates are **left out**; because decks are written first to last, it's always the later deck that loses the repeat.
+4. **Store:** replaces the deck's words in one go (never half old, half new), marks it written, and records the tokens used and how many duplicates were left out.
+5. If Claude can't write it, the deck is marked *Couldn't write it* with the reason, and the writer **carries on with the next deck**.
+
+### The saved data
+
+- New table `ai_course_words`: each word's deck, position, prompt, answer, kind and guess.
+- `ai_course_decks` gains: the error (if writing failed), the model and tokens used, and how many duplicates were left out.
+- The planner's tables upgrade themselves (version 1 → 2) the first time the new version opens.

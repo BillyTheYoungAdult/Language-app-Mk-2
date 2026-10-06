@@ -40,7 +40,7 @@ Three levels, each checked by the user before the next runs:
 - No word should appear twice, across the course or anything already learned in the app.
 - The plan gives each deck its own topic (prevents most overlap).
 - Each deck request lists the words you already have in that language, so Claude avoids them (cheap; cached across decks).
-- A plain script (no AI) checks every new word against what exists (case-insensitive, ignoring articles like el/la/the) and flags matches on the check screen.
+- A plain script (no AI) checks every new word against what exists (ignoring capitals, punctuation and the language's own leading articles, so "La cuenta." matches "cuenta"; accents still count) and **leaves duplicates out** altogether: decks are written first to last, so the later deck loses the repeat. The deck shows how many were left out.
 
 ## Pace and progress
 
@@ -87,7 +87,7 @@ A running list of clever questions Claude (Opus) asked in planning chats. Later,
 ## Stages (each runs on the phone)
 
 1. [x] Navigation bar, the planner chat, Create overview, the overview with estimates (Keep chatting / Regenerate / Accept); saved, nothing generated. How it works: NOTES.md, "Course planner, stage 1".
-2. Course decks: every deck's words written on Accept; duplicate checks; editable counts and instructions; tap a deck to see its words.
+2. [x] Course decks: every deck's words written on Accept (first to last, carrying on after a restart; Retry on failure); duplicates left out; Edit deck (count, instructions) and Rewrite; tap a deck to see its words and ✕ one. Claude's known/rusty/new guess is saved with each word for stage 4. How it works: NOTES.md, "Course planner, stage 2".
 3. Audio and Home: Generate / Generate all (confirmation, Stop); courses grouped on Home; Add to Home screen.
 4. Know / Practise / Don't know, with Claude's pre-ticked guesses.
 5. On track: progress graph, colour-coded status, drift detection and re-plan offers.

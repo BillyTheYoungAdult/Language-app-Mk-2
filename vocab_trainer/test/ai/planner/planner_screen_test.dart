@@ -1,7 +1,9 @@
 // Drives the course planner screen like a finger would, against a fake
 // Claude, on the Jelly Star's small screen with large text: chat, Create
-// overview, then Accept.
+// overview, Accept, then Claude writes each deck (stage 2) and a deck's
+// words can be seen and dropped.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,7 +13,10 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:vocab_trainer/add_ons/add_on.dart';
+import 'package:vocab_trainer/ai/ai_settings.dart';
 import 'package:vocab_trainer/ai/claude_api.dart';
+import 'package:vocab_trainer/ai/planner/course_writer.dart';
+import 'package:vocab_trainer/ai/planner/deck_writer.dart';
 import 'package:vocab_trainer/ai/planner/planner_client.dart';
 import 'package:vocab_trainer/ai/planner/planner_screen.dart';
 import 'package:vocab_trainer/ai/planner/planner_store.dart';
@@ -31,23 +36,30 @@ class _AllPlayable implements AudioChecker {
 void main() {
   setUpAll(sqfliteFfiInit);
 
-  testWidgets('chat, Create overview, Accept', (tester) async {
+  testWidgets('chat, Create overview, Accept, the decks written', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(480, 854);
     tester.view.devicePixelRatio = 220 / 160;
     tester.platformDispatcher.textScaleFactorTestValue = 1.3;
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 
-    final (temp, db, store) =
+    final (temp, db, store, aiSettings) =
         await tester.runAsync(() async {
               final temp = await Directory.systemTemp.createTemp('planner');
               final db = await openAppDatabase(
                 factory: databaseFactoryFfi,
                 path: p.join(temp.path, 'test.db'),
               );
-              return (temp, db, await PlannerStore.open(db));
+              return (
+                temp,
+                db,
+                await PlannerStore.open(db),
+                await AiSettings.load(CardStore(db)),
+              );
             })
-            as (Directory, Database, PlannerStore);
+            as (Directory, Database, PlannerStore, AiSettings);
     final library = DeckLibrary(
       store: CardStore(db),
       root: temp,
@@ -56,12 +68,57 @@ void main() {
     final replies = <http.Response>[
       reply('How many new words a day can you manage?'),
       reply(overview.encode()),
-    ];
-    final client = PlannerClient(
-      ClaudeApi(
-        apiKey: 'k',
-        client: MockClient((_) async => replies.removeAt(0)),
+      // The two decks' words. The second repeats a word from the first
+      // ("Gracias"), which the duplicate check leaves out.
+      reply(
+        jsonEncode({
+          'words': [
+            {
+              'prompt': 'hello',
+              'answer': 'hola',
+              'kind': 'word',
+              'guess': 'new',
+            },
+            {
+              'prompt': 'thank you',
+              'answer': 'gracias',
+              'kind': 'word',
+              'guess': 'new',
+            },
+          ],
+        }),
+        model: 'claude-sonnet-5-5',
       ),
+      reply(
+        jsonEncode({
+          'words': [
+            {
+              'prompt': 'the bill',
+              'answer': 'la cuenta',
+              'kind': 'word',
+              'guess': 'new',
+            },
+            {
+              'prompt': 'thanks',
+              'answer': 'Gracias',
+              'kind': 'word',
+              'guess': 'new',
+            },
+          ],
+        }),
+        model: 'claude-sonnet-5-5',
+      ),
+    ];
+    final api = ClaudeApi(
+      apiKey: 'k',
+      client: MockClient((_) async => replies.removeAt(0)),
+    );
+    final client = PlannerClient(api);
+    final writer = CourseWriter(
+      store: store,
+      writer: DeckWriter(api),
+      library: library,
+      settings: aiSettings,
     );
 
     /// Lets real time pass (for the database) and draws a few frames. Not
@@ -89,7 +146,12 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        home: PlannerScreen(store: store, client: client, library: library),
+        home: PlannerScreen(
+          store: store,
+          client: client,
+          writer: writer,
+          library: library,
+        ),
       ),
     );
     await settle();
@@ -124,17 +186,25 @@ void main() {
     expect(find.text('Regenerate'), findsOneWidget);
     expect(find.text('Keep chatting'), findsOneWidget);
 
+    // Accept: the course view, and Claude writes both decks in turn.
     await tester.tap(find.text('Accept'));
     await settleUntil(
-      () => find
-          .textContaining('Course accepted and saved. Nothing')
-          .evaluate()
-          .isNotEmpty,
+      () => find.text('3 words in 2 decks').evaluate().isNotEmpty,
     );
     expect(find.text('Accept'), findsNothing);
     final course = (await tester.runAsync(store.latestCourse))!;
     expect(course.status, CourseStatus.accepted);
-    expect(await tester.runAsync(() => store.deckCount(course.id)), 2);
+    expect(find.text('2 words · about 40 planned'), findsOneWidget);
+    // "Gracias" was already in the first deck, so it was left out.
+    expect(find.text('1 word · about 60 planned'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Tap the second deck: its words, the duplicate noted, ✕ to drop one.
+    await tester.tap(find.text('2. Eating out'));
+    await settleUntil(() => find.text('la cuenta').evaluate().isNotEmpty);
+    expect(find.textContaining('1 already in your collection'), findsOneWidget);
+    await tester.tap(find.byTooltip('Drop this one'));
+    await settleUntil(() => find.text('la cuenta').evaluate().isEmpty);
     expect(tester.takeException(), isNull);
 
     // Let the snack bar's timer finish before the test ends.
