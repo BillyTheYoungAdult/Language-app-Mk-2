@@ -1,0 +1,148 @@
+// The course planner's requests to Claude: a chat turn, and "Create
+// overview". Both send the whole conversation so far (Claude remembers
+// nothing between requests), exactly as it was, plus the new turn.
+//
+//   system    the planning instructions, frozen for the course
+//   messages  every turn so far, Claude's replies exactly as received
+//             (hidden thinking included), then your new message
+//   +         for the overview only: a schema the reply must match
+//
+// The conversation is cached on Anthropic's side for 5 minutes after each
+// request, so each turn pays full price only for what's new.
+
+import '../ai_keys.dart';
+import '../claude_api.dart';
+import 'course_overview.dart';
+import 'planner_store.dart';
+
+class PlannerClient {
+  PlannerClient(this._api);
+
+  final ClaudeApi _api;
+
+  /// The planning chat's instructions to Claude. Fixed when a course starts
+  /// (with that day's date) and stored with it.
+  static String systemPrompt(DateTime today) => '''
+You are the course planner inside a hands-free audio vocabulary app. The learner hears a prompt in their own language, says the answer aloud in the language they're learning, then hears the answer; spaced repetition decides when each card comes back. A course is a set of decks of these cards: single words and short, useful phrases.
+
+Your job in this chat is to understand the learner well enough to plan their course. You need:
+- the language they're learning, and the variety if it matters (e.g. Spain or Latin American Spanish);
+- their goal: what they want to be able to do, and why;
+- their timeframe: a date, or how long they have;
+- their pace: how many new words they can take on, and how often (e.g. 10 a day, or 15 three times a week);
+- if they aren't a beginner, their experience: what they've studied and when, what they're confident with, where the gaps are, and any related languages they speak.
+
+How to talk:
+- Ask for what's missing, one or two questions at a time, and follow up on anything vague. Take as many turns as you need; don't rush.
+- Keep replies short: they're read on a small phone screen. Plain sentences: no headings, bold, tables or markdown.
+- If their pace can't reach their goal in their timeframe, say so kindly and suggest options.
+- Don't write the course plan in the chat. When you have enough, say so and invite them to press "Create overview" when they're ready. Only they can press it; you can't create the overview yourself.
+- Reply in the language they write to you in.
+
+Today's date: ${today.year}-${_two(today.month)}-${_two(today.day)}.''';
+
+  static String _two(int n) => '$n'.padLeft(2, '0');
+
+  /// What "Create overview" asks for (appended as your turn).
+  static const overviewRequest = '''
+Please write the course overview now, from everything we've discussed.
+- title: short, e.g. "Barcelona in 3 weeks".
+- language_code: BCP-47 with a region, e.g. es-ES; language_name: e.g. "Spanish (Spain)".
+- Write everything to me, as "you" (e.g. "You're heading to Barcelona..."), never "the learner", "the user" or "they".
+- description: 100 to 200 words, for me and for whoever writes each deck: who the course is for, my goal and level, what to emphasise, the variety of the language, and formal or informal speech.
+- timeframe and pace in plain words; new_words_per_week from my pace; total_words: roughly what that pace allows in the timeframe (a guide, not a limit).
+- decks: in learning order, most useful first. Give each its own topic so words don't repeat across decks. target_words: a projected count (together roughly total_words). mix: the balance of single words and short phrases suited to my goal. instructions: a few sentences on what the deck should include and avoid. Teach useful patterns through example phrases (e.g. "me gustaría + noun") without calling them grammar.
+- Leave out words I've said I already know well.''';
+
+  /// "Regenerate": appended the same way, so Claude sees the last version.
+  static const differentOverviewRequest =
+      'Please write a different version of the course overview, following '
+      'the same rules.';
+
+  /// One chat turn: [history] is every turn so far, ending with your new
+  /// message. Returns Claude's reply.
+  Future<ClaudeReply> chat({
+    required Course course,
+    required List<PlannerMessage> history,
+  }) async => _checked(
+    await _api.send(
+      _body(course, history),
+      betas: _betas,
+      doing: 'reply',
+      timeout: const Duration(minutes: 3),
+    ),
+  );
+
+  /// "Create overview" or "Regenerate": [history] ends with the overview
+  /// request. Returns the reply and the overview read from it. Throws
+  /// [AiException] if Claude declined or the reply isn't an overview.
+  Future<(ClaudeReply, CourseOverview)> overview({
+    required Course course,
+    required List<PlannerMessage> history,
+  }) async {
+    final reply = _checked(
+      await _api.send(
+        _body(course, history, format: CourseOverview.schema),
+        betas: _betas,
+        doing: 'write the overview',
+        timeout: const Duration(minutes: 5),
+      ),
+    );
+    try {
+      return (reply, CourseOverview.decode(reply.text));
+    } on Object {
+      throw AiException(
+        'Claude\'s overview couldn\'t be read. Try Create overview again.',
+      );
+    }
+  }
+
+  /// A reply that declined, or was cut off, isn't kept: you get a message
+  /// and can try again.
+  static ClaudeReply _checked(ClaudeReply reply) => switch (reply.stopReason) {
+    'refusal' => throw AiException(
+      'Claude declined to answer that. Try putting it another way.',
+    ),
+    'max_tokens' => throw AiException(
+      'Claude\'s answer was too long and got cut off. Try again.',
+    ),
+    _ => reply,
+  };
+
+  /// [server-side-fallback] allows `fallbacks`; [thinking-binding] allows
+  /// `block_binding` (see [_body]).
+  static const _betas = [
+    'server-side-fallback-2026-07-01',
+    'thinking-binding-controls-2026-08-01',
+  ];
+
+  static Map<String, Object?> _body(
+    Course course,
+    List<PlannerMessage> history, {
+    Map<String, Object?>? format,
+  }) {
+    final choice = course.effort.planning;
+    return {
+      'model': choice.model.id,
+      // Room for thinking as well as the reply.
+      'max_tokens': 16000,
+      'system': course.systemPrompt,
+      'messages': [for (final m in history) m.toApi()],
+      'thinking': {
+        'type': 'adaptive',
+        // If an earlier turn's hidden thinking can't be used (e.g. it came
+        // from the other model after you changed the effort level), leave
+        // it out instead of refusing the whole request.
+        'block_binding': {'prefix_mismatch_behavior': 'drop_block'},
+      },
+      'output_config': {
+        'effort': choice.effort,
+        if (format != null) 'format': {'type': 'json_schema', 'schema': format},
+      },
+      // Cache the conversation, so the next turn reads it back cheaply.
+      'cache_control': {'type': 'ephemeral'},
+      // If Claude's safety checks wrongly decline, retry on another model.
+      'fallbacks': 'default',
+    };
+  }
+}

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vocab_trainer/ai/ai_keys.dart';
+import 'package:vocab_trainer/ai/claude_api.dart';
 import 'package:vocab_trainer/ai/claude_client.dart';
 
 /// A reply as Claude sends it: a thinking block (empty, as by default), then
@@ -31,13 +32,17 @@ http.Response listReply(
   headers: {'content-type': 'application/json'},
 );
 
+/// The client, talking to [client] (a fake server) with the key 'test-key'.
+ClaudeClient claudeWith(http.Client client) => ClaudeClient(
+  api: ClaudeApi(apiKey: 'test-key', client: client),
+);
+
 void main() {
   test('sends the request and reads the list', () async {
     late Map<String, dynamic> sent;
     late http.Request request;
-    final claude = ClaudeClient(
-      apiKey: 'test-key',
-      client: MockClient((r) async {
+    final claude = claudeWith(
+      MockClient((r) async {
         request = r;
         sent = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
         return listReply({
@@ -60,7 +65,7 @@ void main() {
 
     expect(request.url.toString(), 'https://api.anthropic.com/v1/messages');
     expect(request.headers['x-api-key'], 'test-key');
-    expect(sent['model'], ClaudeClient.defaultModel);
+    expect(sent['model'], ClaudeModel.sonnet.id);
     // Structured output, not a forced tool (current models refuse those).
     expect(sent.containsKey('tool_choice'), isFalse);
     final format = (sent['output_config'] as Map)['format'] as Map;
@@ -90,9 +95,8 @@ void main() {
 
   test('Regenerate tells Claude what not to repeat', () async {
     late String message;
-    final claude = ClaudeClient(
-      apiKey: 'k',
-      client: MockClient((r) async {
+    final claude = claudeWith(
+      MockClient((r) async {
         final sent = jsonDecode(utf8.decode(r.bodyBytes)) as Map;
         message = (sent['messages'] as List).single['content'] as String;
         return listReply({
@@ -114,10 +118,7 @@ void main() {
   });
 
   Future<String> problemFor(http.Response reply) async {
-    final claude = ClaudeClient(
-      apiKey: 'k',
-      client: MockClient((_) async => reply),
-    );
+    final claude = claudeWith(MockClient((_) async => reply));
     try {
       await claude.writeList(request: 'r', language: 'L', yourLanguage: 'Y');
     } on AiException catch (e) {
@@ -146,7 +147,7 @@ void main() {
     );
     expect(
       await problemFor(http.Response('not json', 200)),
-      contains('wasn\'t a word list'),
+      contains('couldn\'t be read'),
     );
     expect(
       await problemFor(listReply({'title': 'T', 'cards': []})),
@@ -163,9 +164,8 @@ void main() {
   });
 
   test('after a fallback, reads the second model\'s answer', () async {
-    final claude = ClaudeClient(
-      apiKey: 'k',
-      client: MockClient(
+    final claude = claudeWith(
+      MockClient(
         (_) async => listReply(
           {},
           content: [
@@ -196,9 +196,8 @@ void main() {
   });
 
   test('never more than 50 cards', () async {
-    final claude = ClaudeClient(
-      apiKey: 'k',
-      client: MockClient(
+    final claude = claudeWith(
+      MockClient(
         (_) async => listReply({
           'title': 'T',
           'cards': [
@@ -216,9 +215,8 @@ void main() {
   });
 
   test('no network becomes a message too', () async {
-    final claude = ClaudeClient(
-      apiKey: 'k',
-      client: MockClient((_) async => throw http.ClientException('offline')),
+    final claude = claudeWith(
+      MockClient((_) async => throw http.ClientException('offline')),
     );
     expect(
       () => claude.writeList(request: 'r', language: 'L', yourLanguage: 'Y'),

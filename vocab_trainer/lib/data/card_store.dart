@@ -25,6 +25,10 @@ class CardStore {
 
   final Database _db;
 
+  /// The database itself, for add-ons that keep tables of their own (the
+  /// AI app's course planner). The core app's own SQL stays in this file.
+  Database get database => _db;
+
   /// Saves a new deck and returns its id.
   Future<int> insertDeck({
     required String name,

@@ -41,6 +41,18 @@ class HomeAction {
   final WidgetBuilder buildScreen;
 }
 
+/// A tab for the navigation bar at the bottom of the app (e.g. the AI app's
+/// "Course planner"). With no add-on tabs, there's no bar at all.
+class AppTab {
+  const AppTab({required this.label, required this.icon, required this.build});
+
+  final String label;
+  final IconData icon;
+
+  /// The tab's screen.
+  final WidgetBuilder build;
+}
+
 /// An add-on's part in one session (e.g. the pronunciation grader).
 abstract class SessionAddOn {
   /// Commands for the session, merged with the buttons' commands.
@@ -59,6 +71,9 @@ abstract class AddOn {
 
   /// Buttons for the home screen, next to Import.
   List<HomeAction> get homeActions => const [];
+
+  /// Tabs for the navigation bar, after Home.
+  List<AppTab> get tabs => const [];
 
   /// Commands beyond the core four that this add-on lets you assign to a
   /// button (shown in Customise buttons).

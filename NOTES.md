@@ -624,3 +624,63 @@ Turn on **Grade my pronunciation** in Settings → AI features. The first time, 
 - **`String.fromEnvironment`:** a value fixed when the app is built (from `--dart-define-from-file`), a bit like reading an environment variable, except it's baked into the app rather than read when it runs.
 - **Fake web servers in tests:** `MockClient` from package:http answers requests with whatever the test says, like `responses` or `unittest.mock` in Python, so the tests never go online or need keys.
 - **Commands, not calls:** the grader never tells the session what to do directly; it sends `HoldTurn`, `EndTurn`, `AttemptScore` and `Grade` like any button would. So the session's rules stay in one place, and the grader can be tested with the real session controller.
+
+## Course planner, stage 1: the chat and the overview
+
+The full design is in `COURSE_PLANNER.md`. Stage 1 is the planning chat, Create overview, and the overview with its estimate and Accept. Nothing is generated yet.
+
+### What it does
+
+- A **Course planner** tab in a new navigation bar at the bottom (AI app only; the plain app has no bar).
+- A chat with Claude about your goal, timeframe, pace and experience. The empty screen suggests what to say; Claude asks for whatever's missing, for as long as you like.
+- **Create overview** (appears once Claude has replied; only you can press it): the course's title, description, pace, and decks (each with a projected word count, its mix of words and phrases, and instructions), plus **cost and time**.
+- The chat then folds into a bar at the bottom ("Chat with Claude", with a chevron) that opens and closes.
+- **Keep chatting** opens it; **Regenerate** asks for an updated overview if you've chatted since, or a different version if not; **Accept** settles the plan and lists its decks (writing their words is stage 2).
+- **Effort** (the speed icon at the top): Quick, Balanced (default) or Thorough, per course. **⋮ → Start a new course** starts again; the old one is kept.
+
+### Which file does what
+
+| File | Job |
+|---|---|
+| `lib/ai/planner/planner_screen.dart` | Everything on screen, and what each button does |
+| `lib/ai/planner/planner_store.dart` | Saves courses, chats and planned decks (its own three tables) |
+| `lib/ai/planner/planner_client.dart` | Builds the two requests (chat turn, overview) and holds Claude's instructions |
+| `lib/ai/planner/course_overview.dart` | The overview as data, and the schema Claude's reply must match |
+| `lib/ai/planner/effort.dart` | Which model and effort each level uses |
+| `lib/ai/planner/estimates.dart` | The cost and time estimates |
+| `lib/ai/claude_api.dart` | New: the one place that sends anything to Claude (Create with AI uses it too), reads the reply, and works out what it cost |
+| `lib/ui/home_tabs.dart`, `lib/add_ons/add_on.dart` | Core: the navigation bar, and the `tabs` an add-on can bring |
+
+### How one chat turn flows
+
+1. **Screen:** you press Send. Your text is saved to the course's chat, and shown.
+2. **Client:** builds the request: the course's **system prompt** (Claude's instructions, written once when the course started and never changed), **every turn so far** (Claude's replies exactly as they arrived, including hidden "thinking" with its signature), the **model and effort** for the course's level, plus three switches: cache this conversation, fall back to another model if wrongly declined, and quietly leave out any old thinking that can't be used.
+3. **API layer:** sends it to Anthropic, turns any failure into a plain message, and reads the reply: its content blocks, why it stopped, which model answered, and the tokens used (printed in VS Code's Debug Console with the cost).
+4. **Store:** saves Claude's reply exactly as received, with the tokens used.
+5. **Screen:** shows the reply's text.
+
+If Claude can't answer, your message is taken back off the end of the chat and put back in the box, so the chat never has two of your turns in a row.
+
+### Why "exactly as received", and never edited
+
+Claude remembers nothing between requests, so every request carries the whole conversation. Current models also check that the earlier part of a conversation hasn't been changed: each piece of Claude's hidden thinking is signed, and the signature covers everything before it. Edit, reorder or delete an earlier turn (or change the system prompt) and the API rejects the request. So the planner only ever **adds to the end**, and stores Claude's replies byte for byte. The same habit keeps the **cache** working: the cache matches the conversation from the start, so an unchanged conversation is read back at about a tenth of the price, and only the new turn costs full price.
+
+### Create overview and Accept
+
+- **Create overview** adds your request ("write the course overview now", with the rules for it) as one more turn, and sends the conversation with a **schema**: the reply is guaranteed to be the overview as data. It's saved as a turn (so a later chat or Regenerate builds on it) and with the course.
+- **Accept** marks the course accepted and copies its decks into their own table, ready for stage 2.
+
+### The estimates
+
+- **Planning so far:** the real cost, added up from the tokens each reply used.
+- **Writing every deck's words:** for each deck, roughly how many tokens the request and reply will take (the rules, the course description, the words you already have in that language, ~25–40 tokens per card, and the thinking for the effort level), times the model's prices. A low end (the shared part cached, light thinking) and a high end (nothing cached, heavy thinking).
+- **Audio:** two clips per card at about 20 a minute on Azure's free tier, and its share of the 500,000-character monthly allowance.
+- Once real courses have been made, these guesses can be checked against what was actually used.
+
+### The saved data
+
+Three tables, created by the AI add-on (the plain app's database never has them):
+
+- `ai_courses`: status (planning or accepted), effort level, the frozen system prompt, the latest overview.
+- `ai_course_messages`: the chat, append-only, each turn's content as sent or received, and the tokens it used.
+- `ai_course_decks`: after Accept, each planned deck: position, title, topic, target words, mix, instructions, status.

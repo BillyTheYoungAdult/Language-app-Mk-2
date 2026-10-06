@@ -3,6 +3,7 @@
 // (test/architecture_test.dart checks).
 //
 //   Home screen      "Create with AI" (create_screen.dart)
+//   Navigation bar   "Course planner" (planner/planner_screen.dart)
 //   Settings         "AI features" (ai_settings_section.dart)
 //   Sessions         the pronunciation grader (pronunciation_grader.dart)
 //   Buttons          "Done speaking" can be given a button
@@ -16,31 +17,54 @@ import 'ai_keys.dart';
 import 'ai_settings.dart';
 import 'ai_settings_section.dart';
 import 'azure_speech.dart';
+import 'claude_api.dart';
 import 'claude_client.dart';
 import 'create_screen.dart';
 import 'microphone.dart';
+import 'planner/planner_client.dart';
+import 'planner/planner_screen.dart';
+import 'planner/planner_store.dart';
 import 'pronunciation_grader.dart';
 
 class AiAddOn extends AddOn {
   late final AppServices _app;
   late final AiSettings _settings;
+  late final PlannerStore _planner;
   final Microphone _mic = PhoneMicrophone();
 
   /// Null when ai_keys.json has no key for them.
   ClaudeClient? _claude;
+  PlannerClient? _plannerClient;
   AzureSpeech? _azure;
 
   @override
   Future<void> start(AppServices app) async {
     _app = app;
     _settings = await AiSettings.load(app.library.store);
+    _planner = await PlannerStore.open(app.library.store.database);
     if (anthropicApiKey.isNotEmpty) {
-      _claude = ClaudeClient(apiKey: anthropicApiKey);
+      // One connection to Claude, shared by everything that asks it things.
+      final api = ClaudeApi(apiKey: anthropicApiKey);
+      _claude = ClaudeClient(api: api);
+      _plannerClient = PlannerClient(api);
     }
     if (azureSpeechKey.isNotEmpty && azureSpeechRegion.isNotEmpty) {
       _azure = AzureSpeech(key: azureSpeechKey, region: azureSpeechRegion);
     }
   }
+
+  @override
+  List<AppTab> get tabs => [
+    AppTab(
+      label: 'Course planner',
+      icon: Icons.auto_stories,
+      build: (_) => PlannerScreen(
+        store: _planner,
+        client: _plannerClient,
+        library: _app.library,
+      ),
+    ),
+  ];
 
   @override
   List<HomeAction> get homeActions => [

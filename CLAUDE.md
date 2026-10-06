@@ -2,7 +2,7 @@
 
 Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
 
-**Status:** steps 0–5 and 5b done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS, queues and workload in `lib/scheduling/`; screens in `lib/ui/`). Roadmap steps 0–6 done (button mapping in `lib/controls/`). Debug values are off. AI steps AI-0 to AI-3 built (see "Two apps" and "AI features"), not yet tried with real keys. Next: troubleshoot the AI app on the phone, then pick from "Later". Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
+**Status:** steps 0–5 and 5b done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS, queues and workload in `lib/scheduling/`; screens in `lib/ui/`). Roadmap steps 0–6 done (button mapping in `lib/controls/`). Debug values are off. AI steps AI-0 to AI-3 built (see "Two apps" and "AI features"); Create with AI works with real keys, grading not yet tried. Course planner (design in `COURSE_PLANNER.md`): stage 1 built, not yet tried with real keys; next is stage 2. Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
 
 ## What we're building
 
@@ -158,6 +158,8 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
   - "When you've finished answering": **Wait for silence** (default; "Silence before grading" 0.5–3 s, default 1 s; the countdown is the time to *start* speaking, held once you do) or **Press a button** ("Done speaking", on screen or mapped in Customise buttons; held from the start). 15 s maximum either way.
   - The AI grade is applied ~1.5 s after the answer has played; a button grade before then wins (the AI score is saved with it). No answer text, no real language code, no mic or no network: it says so and grades nothing.
 - Move the keys behind a small server proxy before any public release.
+- **Course planner** (goal chat → plan → decks): its own design file, `COURSE_PLANNER.md`.
+- Multi-turn requests must be append-only: replay each assistant turn's content exactly as received (thinking blocks included) and keep the system prompt frozen per conversation, or current models reject the history.
 
 ## Roadmap
 

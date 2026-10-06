@@ -21,6 +21,7 @@ import 'scheduling/study_queues.dart';
 import 'session/review_recorder.dart';
 import 'ui/buttons_screen.dart';
 import 'ui/decks_screen.dart';
+import 'ui/home_tabs.dart';
 import 'ui/session_screen.dart';
 import 'ui/settings_screen.dart';
 import 'ui/workload_warning.dart';
@@ -121,34 +122,39 @@ class VocabTrainerApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tabs = [for (final addOn in addOns) ...addOn.tabs];
+    final home = _buildHome();
     return MaterialApp(
       title: 'Vocab trainer',
       theme: ThemeData(colorScheme: .fromSeed(seedColor: Colors.deepPurple)),
-      home: DecksScreen(
-        library: library,
-        queues: queues,
-        guard: guard,
-        settings: settings,
-        homeActions: [for (final addOn in addOns) ...addOn.homeActions],
-        buildProbe: (_) => ProbeScreen(log: log, handler: handler),
-        buildSettings: (_) => SettingsScreen(
-          settings: settings,
-          buildButtons: _buildButtons,
-          addOns: addOns,
-        ),
-        buildButtons: _buildButtons,
-        buildSession: (plan, cards) => SessionScreen(
-          plan: plan,
-          cards: cards,
-          library: library,
-          handler: handler,
-          settings: settings,
-          recorder: reviews,
-          queues: queues,
-          guard: guard,
-          addOns: addOns,
-        ),
-      ),
+      // The navigation bar only appears when an add-on brings a tab.
+      home: tabs.isEmpty ? home : HomeTabs(home: home, tabs: tabs),
     );
   }
+
+  Widget _buildHome() => DecksScreen(
+    library: library,
+    queues: queues,
+    guard: guard,
+    settings: settings,
+    homeActions: [for (final addOn in addOns) ...addOn.homeActions],
+    buildProbe: (_) => ProbeScreen(log: log, handler: handler),
+    buildSettings: (_) => SettingsScreen(
+      settings: settings,
+      buildButtons: _buildButtons,
+      addOns: addOns,
+    ),
+    buildButtons: _buildButtons,
+    buildSession: (plan, cards) => SessionScreen(
+      plan: plan,
+      cards: cards,
+      library: library,
+      handler: handler,
+      settings: settings,
+      recorder: reviews,
+      queues: queues,
+      guard: guard,
+      addOns: addOns,
+    ),
+  );
 }

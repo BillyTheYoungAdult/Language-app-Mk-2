@@ -4,16 +4,13 @@
 // `output_config.format`), so the reply is guaranteed to be JSON in exactly
 // that shape (a title and prompt/answer pairs) rather than prose to pick
 // apart. (Forcing Claude to call a tool, the older way to get this, isn't
-// accepted by current models.) Tested with a fake web client in
-// test/ai/claude_client_test.dart.
+// accepted by current models.) The request goes through claude_api.dart.
+// Tested with a fake web client in test/ai/claude_client_test.dart.
 
-import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
-
 import 'ai_keys.dart';
+import 'claude_api.dart';
 
 /// One card's text: the prompt in your language, the answer in the one
 /// you're learning.
@@ -33,20 +30,12 @@ class VocabList {
 }
 
 class ClaudeClient {
-  ClaudeClient({
-    required this.apiKey,
-    http.Client? client,
-    this.model = defaultModel,
-  }) : _client = client ?? http.Client();
+  ClaudeClient({required this._api, this.model = ClaudeModel.sonnet});
 
-  final String apiKey;
-  final String model;
-  final http.Client _client;
+  final ClaudeApi _api;
 
-  /// Good at languages, and a list costs a few cents at most.
-  static const defaultModel = 'claude-sonnet-5-5';
-
-  static final _url = Uri.parse('https://api.anthropic.com/v1/messages');
+  /// Sonnet: good at languages, and a list costs a few cents at most.
+  final ClaudeModel model;
 
   /// The most cards in one list (the schema can't limit an array's length,
   /// so the prompt asks and [_parse] makes sure).
@@ -109,104 +98,49 @@ Rules:
       }
     }
 
-    final http.Response response;
-    try {
-      response = await _client
-          .post(
-            _url,
-            headers: {
-              'x-api-key': apiKey,
-              'anthropic-version': '2023-06-01',
-              // Allows "fallbacks" below.
-              'anthropic-beta': 'server-side-fallback-2026-07-01',
-              'content-type': 'application/json',
-            },
-            // Encoded by hand, so accented letters always go as UTF-8.
-            body: utf8.encode(
-              jsonEncode({
-                'model': model,
-                // Room for Claude's thinking as well as the list, so a long
-                // list isn't cut off.
-                'max_tokens': 16000,
-                'system': _system,
-                'messages': [
-                  {'role': 'user', 'content': message.toString()},
-                ],
-                'output_config': {
-                  // The reply must be JSON matching _schema.
-                  'format': {'type': 'json_schema', 'schema': _schema},
-                  // How hard Claude thinks first: a word list doesn't need
-                  // much, and less is quicker and cheaper.
-                  'effort': 'low',
-                },
-                // If Claude's safety checks wrongly decline a request, the
-                // API retries it on another model instead of failing.
-                'fallbacks': 'default',
-              }),
-            ),
-          )
-          .timeout(const Duration(seconds: 90));
-    } on TimeoutException {
-      throw AiException('Claude took too long to answer. Try again.');
-    } on Exception catch (e) {
-      throw AiException(
-        'Couldn\'t reach Claude. Check the phone is online. ($e)',
-      );
-    }
-
-    if (response.statusCode != 200) throw AiException(_problem(response));
-    return _parse(response);
+    final reply = await _api.send(
+      {
+        'model': model.id,
+        // Room for Claude's thinking as well as the list, so a long list
+        // isn't cut off.
+        'max_tokens': 16000,
+        'system': _system,
+        'messages': [
+          {'role': 'user', 'content': message.toString()},
+        ],
+        'output_config': {
+          // The reply must be JSON matching _schema.
+          'format': {'type': 'json_schema', 'schema': _schema},
+          // How hard Claude thinks first: a word list doesn't need much,
+          // and less is quicker and cheaper.
+          'effort': 'low',
+        },
+        // If Claude's safety checks wrongly decline a request, the API
+        // retries it on another model instead of failing.
+        'fallbacks': 'default',
+      },
+      betas: const ['server-side-fallback-2026-07-01'],
+      doing: 'write the list',
+    );
+    return _parse(reply);
   }
 
-  /// A message for an error response.
-  static String _problem(http.Response response) {
-    String? detail;
-    try {
-      final json = jsonDecode(utf8.decode(response.bodyBytes)) as Map;
-      detail = (json['error'] as Map)['message'] as String?;
-    } on Object {
-      // Not the usual error format: the status code will have to do.
+  static VocabList _parse(ClaudeReply reply) {
+    switch (reply.stopReason) {
+      case 'refusal':
+        throw AiException(
+          'Claude declined to write this list. Try rewording your request.',
+        );
+      case 'max_tokens':
+        throw AiException(
+          'The list was too long to finish. Ask for fewer words.',
+        );
     }
-    return switch (response.statusCode) {
-      401 =>
-        'Claude didn\'t accept the API key. Check ANTHROPIC_API_KEY in '
-            'ai_keys.json.',
-      429 || 529 => 'Claude is busy right now. Try again in a minute.',
-      _ =>
-        'Claude couldn\'t write the list (error ${response.statusCode})'
-            '${detail == null ? '.' : ': $detail'}',
-    };
-  }
-
-  static VocabList _parse(http.Response response) {
     final Map<String, dynamic> input;
     try {
-      // Decoded as UTF-8 by hand: the reply's header may not say so.
-      final json = jsonDecode(utf8.decode(response.bodyBytes)) as Map;
-      // Shows in VS Code's Debug Console: tokens used, i.e. what this cost.
-      debugPrint('Claude usage: ${json['usage']}');
-      switch (json['stop_reason']) {
-        case 'refusal':
-          throw AiException(
-            'Claude declined to write this list. Try rewording your '
-            'request.',
-          );
-        case 'max_tokens':
-          throw AiException(
-            'The list was too long to finish. Ask for fewer words.',
-          );
-      }
-      // The reply's content is a list of blocks: Claude's thinking (empty
-      // here), then the JSON as text. After a fallback there's a marker
-      // block and the second model's answer, so the last text block is
-      // the one to read.
-      final text = (json['content'] as List).cast<Map>().lastWhere(
-        (block) => block['type'] == 'text',
-      );
-      input = (jsonDecode(text['text'] as String) as Map)
-          .cast<String, dynamic>();
-    } on AiException {
-      rethrow;
+      // The JSON is the reply's text (after any fallback marker: see
+      // ClaudeReply.text).
+      input = (jsonDecode(reply.text) as Map).cast<String, dynamic>();
     } on Object {
       throw AiException('Claude\'s answer wasn\'t a word list. Try again.');
     }
