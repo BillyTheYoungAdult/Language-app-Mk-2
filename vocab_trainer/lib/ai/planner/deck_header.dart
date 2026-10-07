@@ -221,6 +221,9 @@ class _PlannerDeckHeaderState extends State<PlannerDeckHeader> {
                 style: TextStyle(color: theme.colorScheme.error),
               ),
             ],
+            DeckStatus.remark => [
+              const Text('Waiting for Claude to re-choose its words to practise.'),
+            ],
             DeckStatus.written => const <Widget>[],
           },
           Row(

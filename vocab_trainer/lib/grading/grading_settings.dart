@@ -36,7 +36,7 @@ class GradingSettings extends ChangeNotifier {
     s._finishMode =
         FinishMode.values.where((m) => m.name == mode).firstOrNull ??
         FinishMode.silence;
-    s._silenceMs = await readInt(_silenceKey) ?? 1000;
+    s._silenceMs = await readInt(_silenceKey) ?? defaultSilenceMs;
     s._passMark = await readInt(_passMarkKey) ?? 60;
     s._gradingExplained = (await store.getSetting(_explainedKey)) == 'true';
     return s;
@@ -44,7 +44,7 @@ class GradingSettings extends ChangeNotifier {
 
   bool _grading = false;
   FinishMode _finishMode = FinishMode.silence;
-  int _silenceMs = 1000;
+  int _silenceMs = defaultSilenceMs;
   int _passMark = 60;
   bool _gradingExplained = false;
 
@@ -59,8 +59,11 @@ class GradingSettings extends ChangeNotifier {
   FinishMode get finishMode => _finishMode;
 
   /// With [FinishMode.silence]: how long a pause counts as finished, in
-  /// milliseconds (500 to 3000).
+  /// milliseconds (500 to 10,000).
   int get silenceMs => _silenceMs;
+
+  /// 3 seconds: long enough to think mid-answer without being cut off.
+  static const defaultSilenceMs = 3000;
 
   /// Pronunciation scores (0–100) from this up count as correct.
   int get passMark => _passMark;

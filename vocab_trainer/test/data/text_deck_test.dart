@@ -13,6 +13,8 @@ import 'package:vocab_trainer/data/deck_library.dart';
 import 'package:vocab_trainer/data/models.dart';
 import 'package:vocab_trainer/data/settings.dart';
 import 'package:vocab_trainer/grading/grading_settings.dart';
+import 'package:vocab_trainer/grading/pronunciation_grader.dart'
+    show maxListening;
 import 'package:vocab_trainer/import/audio_check.dart';
 import 'package:vocab_trainer/import/folder_card_source.dart';
 import 'package:vocab_trainer/import/local_folder.dart';
@@ -124,7 +126,7 @@ void main() {
     final s = await GradingSettings.load(store);
     expect(s.grading, isFalse);
     expect(s.finishMode, FinishMode.silence);
-    expect(s.silenceMs, 1000);
+    expect(s.silenceMs, 3000);
     expect(s.passMark, 60);
     expect(s.gradingExplained, isFalse);
 
@@ -140,5 +142,9 @@ void main() {
     expect(reloaded.silenceMs, 1750);
     expect(reloaded.passMark, 75);
     expect(reloaded.gradingExplained, isTrue);
+
+    // Listening stretches with a long silence, so it can't cut one off.
+    expect(maxListening(3000), const Duration(seconds: 15));
+    expect(maxListening(10000), const Duration(seconds: 20));
   });
 }

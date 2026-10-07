@@ -128,7 +128,7 @@ class CoreHarness {
     );
     final courses = CourseStore(db);
     final scheduler = CardScheduler(enableFuzzing: false);
-    final marks = CardMarks(store, scheduler, clock: clock);
+    final marks = CardMarks(store, clock: clock);
     final speech = withAzure ? (azure ?? fakeAzure()) : null;
     final work = FakeWork();
     final audio = AudioQueue(
@@ -140,7 +140,6 @@ class CoreHarness {
               azure: speech,
               library: library,
               settings: settings,
-              marks: marks,
             ),
       settings: settings,
       work: work,
@@ -158,7 +157,11 @@ class CoreHarness {
         clock: clock ?? DateTime.now,
       ),
       guard: WorkloadGuard(store: store, settings: settings),
-      reviews: ReviewService(store, scheduler),
+      reviews: ReviewService(
+        store,
+        scheduler,
+        graduating: CardScheduler(enableFuzzing: false, graduating: true),
+      ),
       marks: marks,
       audio: audio,
       notifications: const AllowedNotifications(),

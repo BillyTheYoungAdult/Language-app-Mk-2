@@ -122,13 +122,18 @@ enum DeckStatus {
   written,
 
   /// Claude couldn't write it; see [CourseDeck.error].
-  failed;
+  failed,
+
+  /// Waiting for Claude to re-choose which of its words you haven't learned
+  /// are "to practise" (Edit course).
+  remark;
 
   static DeckStatus fromDb(String value) => switch (value) {
     'planned' => planned,
     // Interrupted: it starts again.
     'writing' => planned,
     'failed' => failed,
+    'remark' => remark,
     // Before version 4 the audio's progress was kept here too.
     _ => written,
   };
@@ -152,8 +157,8 @@ class WordDraft {
   /// `word` or `phrase`.
   final String kind;
 
-  /// Claude's guess at whether you know it already: `new`, `rusty` or
-  /// `known` (pre-ticks Don't know / Practise this / I know this).
+  /// Claude's guess at whether you've met it before: `new` or
+  /// `practise` (pre-ticks To learn / To practise).
   final String guess;
 }
 
@@ -422,11 +427,11 @@ class PlannerStore {
     await txn.execute('DROP TABLE ai_course_words');
   }
 
-  /// The card mark for Claude's guess: `known` → I know this, `rusty` →
-  /// Practise this, `new` → none.
+  /// The card mark for Claude's guess: `practise` (or, from before
+  /// 2026-10-07, `rusty` or `known`) → To practise; `new` → none. Claude
+  /// never marks a word "I know this": that's yours to decide.
   static String? markForGuess(String guess) => switch (guess) {
-    'known' => 'known',
-    'rusty' => 'practise',
+    'practise' || 'rusty' || 'known' => 'practise',
     _ => null,
   };
 
@@ -559,12 +564,14 @@ class PlannerStore {
   });
 
   /// A planned deck's new plan (when editing the course). [rewrite] puts it
-  /// back in line for new words.
+  /// back in line for new words; [remark], for re-choosing its words to
+  /// practise.
   Future<void> replan(
     int id,
     PlannedDeck deck, {
     required int position,
     required bool rewrite,
+    bool remark = false,
   }) => _db.update(
     'ai_course_decks',
     {
@@ -574,8 +581,11 @@ class PlannerStore {
       'target_words': deck.targetWords,
       'mix': deck.mix,
       'instructions': deck.instructions,
-      if (rewrite) 'status': DeckStatus.planned.name,
-      if (rewrite) 'error': null,
+      if (rewrite)
+        'status': DeckStatus.planned.name
+      else if (remark)
+        'status': DeckStatus.remark.name,
+      if (rewrite || remark) 'error': null,
     },
     where: 'id = ?',
     whereArgs: [id],

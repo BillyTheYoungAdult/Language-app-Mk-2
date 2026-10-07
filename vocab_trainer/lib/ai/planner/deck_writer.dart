@@ -37,7 +37,23 @@ Rules:
 - answer: what a native speaker would naturally say. No brackets, notes, alternatives or transliteration.
 - Articles: only if the language has them. If it does, include the article with nouns (French "la cuisine", German "die Küche"). Many languages have none, e.g. Slovenian, Polish, Russian, Japanese, Chinese: never add one to them.
 - kind: "word" for a single word (with its article, if the language has articles), "phrase" for anything longer.
-- guess: from the course brief, your best guess at whether the learner already knows it: "known", "rusty" (met before but needs practice) or "new". For a beginner, almost everything is "new".''';
+- guess: "practise" if the learner has probably met this word before, going by the course brief (which says roughly what share to mark), otherwise "new". For a beginner, everything is "new".''';
+
+  /// The rules for re-choosing which words are "to practise".
+  static const remarkSystem = '''
+You help with a language course in a hands-free audio flashcard app. Some words are marked "to practise" (the learner has probably met them before) rather than "to learn". Going by the course brief, which describes the learner's experience and roughly what share to mark, choose which of this deck's words should be "to practise". List them by their answers, exactly as given; leave the rest out.''';
+
+  static const remarkSchema = {
+    'type': 'object',
+    'properties': {
+      'practise': {
+        'type': 'array',
+        'items': {'type': 'string'},
+      },
+    },
+    'required': ['practise'],
+    'additionalProperties': false,
+  };
 
   static const schema = {
     'type': 'object',
@@ -55,7 +71,7 @@ Rules:
             },
             'guess': {
               'type': 'string',
-              'enum': ['new', 'rusty', 'known'],
+              'enum': ['new', 'practise'],
             },
           },
           'required': ['prompt', 'answer', 'kind', 'guess'],
@@ -162,11 +178,7 @@ Rules:
           prompt: prompt,
           answer: answer,
           kind: item['kind'] == 'phrase' ? 'phrase' : 'word',
-          guess: switch (item['guess']) {
-            'known' => 'known',
-            'rusty' => 'rusty',
-            _ => 'new',
-          },
+          guess: item['guess'] == 'new' ? 'new' : 'practise',
         ),
       );
     }
@@ -174,5 +186,51 @@ Rules:
       throw AiException('Claude didn\'t write any words for this deck.');
     }
     return (reply, words);
+  }
+
+  /// Re-chooses which of [words] (prompt, answer) are "to practise",
+  /// following the brief. Returns the answers to mark. Throws
+  /// [AiException] with a message for the user.
+  Future<Set<String>> remark({
+    required CourseOverview overview,
+    required CourseDeck deck,
+    required List<({String prompt, String answer})> words,
+    required EffortLevel effort,
+  }) async {
+    final reply = await _api.send(
+      {
+        'model': effort.words.model.id,
+        'max_tokens': 8000,
+        'system': remarkSystem,
+        'messages': [
+          {
+            'role': 'user',
+            'content':
+                'THE COURSE\n${overview.brief}\n\n'
+                'Language being learned: ${overview.languageName} '
+                '(${overview.languageCode})\n\n'
+                'THE DECK: ${deck.title}\n'
+                '${words.map((w) => '- ${w.prompt} → ${w.answer}').join('\n')}',
+          },
+        ],
+        'output_config': {
+          'format': {'type': 'json_schema', 'schema': remarkSchema},
+          'effort': 'low',
+        },
+        'fallbacks': 'default',
+      },
+      betas: const ['server-side-fallback-2026-07-01'],
+      doing: 'choose the words to practise',
+      timeout: const Duration(minutes: 2),
+    );
+    if (reply.stopReason == 'refusal') {
+      throw AiException('Claude declined to mark this deck.');
+    }
+    try {
+      final list = (jsonDecode(reply.text) as Map)['practise'] as List;
+      return {for (final answer in list) '$answer'.trim()};
+    } on Object {
+      throw AiException('Claude\'s answer couldn\'t be read. Try again.');
+    }
   }
 }

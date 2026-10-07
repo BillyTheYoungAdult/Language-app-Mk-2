@@ -2,7 +2,7 @@
 
 Project memory for Claude Code. The design below was agreed in a claude.ai chat before any code existed. If something here needs to change, talk it through with me first, then update this file.
 
-**Status:** steps 0–5 and 5b done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS, queues and workload in `lib/scheduling/`; screens in `lib/ui/`). Roadmap steps 0–6 done (button mapping in `lib/controls/`). Debug values are off. AI steps AI-0 to AI-3 built (see "Two apps" and "AI features"); Create with AI works with real keys, grading not yet tried. Course planner (design in `COURSE_PLANNER.md`): stages 1–3 work on the phone; stages 3b–5 (courses in both apps, marks, progress, Edit course) built, not yet tried on the phone. Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
+**Status:** steps 0–5 and 5b done (probe in `lib/probe/`; data and import in `lib/data/`, `lib/import/`; session player and grading in `lib/session/` + `lib/audio/`; FSRS, queues and workload in `lib/scheduling/`; screens in `lib/ui/`). Roadmap steps 0–6 done (button mapping in `lib/controls/`). Debug values are off. AI steps AI-0 to AI-3 built (see "Two apps" and "AI features"); Create with AI works with real keys, grading not yet tried. Course planner (design in `COURSE_PLANNER.md`): stages 1–5 work on the phone (the plain app not tried yet); the "to practise" rework, 2-week trials and re-choosing words to practise are built, not yet tried. Untested: the lock-screen "Card N of M" display (the Jelly Star hides lock-screen notifications).
 
 ## What we're building
 
@@ -108,7 +108,7 @@ abstract class CommandSource {
 - In a session, a card due again within 20 min (a wrong answer, or a new card's learning step) comes back; when nothing else is left it plays early rather than waiting.
 - **Learn vs Review, sessions of N cards, a workload warning** (step 5b, replacing the old new-cards-per-day cap):
   - **Review** = cards already seen that are due, in the "Review order" setting (most overdue first by default; or shuffled; or hardest first by FSRS difficulty). **Learn** = never-seen cards of one deck, in import order, or of a course, in course order. Cards without audio, or marked known, are never played.
-  - **One language at a time:** the home screen shows the language picked from its title dropdown (decks grouped by base language: `fr`, `fr-FR`, `fr-CA` are all French; the choice is remembered). Home: "Review · N due" for that language's decks, "Learn · N" on each deck. Deck screen: both, for that deck.
+  - **One language at a time:** the home screen shows the language picked from its title dropdown (which counts each language's courses, and decks outside one; grouped by base language: `fr`, `fr-FR`, `fr-CA` are all French; the choice is remembered). Home: "Review · N due" for that language's decks, "Learn · N" on each deck. Deck screen: both, for that deck.
   - **"Include in Review"** switch per deck (DB column `decks.in_review_all`, version 3): excluded decks are left out of the home screen's Review and of the workload count, but can still be reviewed from their own screen.
   - Each session takes up to N cards (setting "cards per session", default 10); cards coming back within the session don't count towards N. The end screen offers "Review/Learn N more" and shows new words learned, words reviewed, and answers correct/wrong.
   - **Continuous review** (setting, off by default): Review takes everything due instead of N. On the 3rd home-screen Review in a row, a pop-up offers to turn it on; "No thanks" stops the offer until the app is reopened.
@@ -123,7 +123,7 @@ abstract class CommandSource {
 - Made by hand (Add → Make a course; ⋮ → Pace and decks) or imported (a folder of deck folders in name order, optional `about.txt`; a CSV with only the text columns makes text-only cards).
 - Course screen: progress card → graph, About (ⓘ), Learn/Review, Generate all / Stop, decks; ⋮ Edit title/description, Pace and decks, Progress, Delete (+ add-ons' items). Off-track pop-up: red, after day 7, "Not now" snoozes 3 days.
 - Audio (`lib/speech/`): a saved queue, one deck at a time, each card saved as made (Stop keeps them); a notification while working (permission asked the first time). "Keep the next deck ready" (on): makes the deck you're on and the next.
-- Card ⋮: I know this (greyed, never drilled) / Practise this (first answer recorded Hard, input `marked`) / Don't know / Delete. Once answered, only known ↔ drill again.
+- Card ⋮: I know this (greyed, never drilled, counts as learned) / To practise (comes up in its deck like any word; right first time = learned, skipping the learning steps; `ReviewService`) / To learn / Delete. Once answered, only known ↔ drill again. Claude's guesses only ever mark "to practise".
 
 ## Controls: default mapping plus user remapping
 
@@ -162,7 +162,7 @@ A press can reach the app on four channels; the controls probe (`lib/probe/`) lo
 
 - Making audio: Azure neural TTS reads each prompt (in "Your language", Settings → Audio, default en-GB) and answer. The free tier makes ~20 clips a minute; 429s are waited out. Sessions stay offline.
 - **Pronunciation grading** (Settings → Pronunciation grading, off by default; the first time it's turned on, "How pronunciation grading works" pops up with "Turn it on" / "Not now", then it asks for the mic; an ⓘ on the setting shows the same explanation any time): during "your turn" it records with the phone mic (16 kHz PCM; Bluetooth stays out of call mode), a loudness-based detector finds speech, Azure pronunciation assessment scores it 0–100 against `answer_text`, at or above the pass mark (default 60) = correct.
-  - "When you've finished answering": **Wait for silence** (default; "Silence before grading" 0.5–3 s, default 1 s; the countdown is the time to *start* speaking, held once you do) or **Press a button** ("Done speaking", on screen or mapped in Customise buttons; held from the start). 15 s maximum either way.
+  - "When you've finished answering": **Wait for silence** (default; "Silence before grading" 0.5–10 s, default 3 s; the countdown is the time to *start* speaking, held once you do) or **Press a button** ("Done speaking", on screen or mapped in Customise buttons; held from the start). 15 s maximum either way (silence + 10 s if that's longer).
   - The AI grade is applied ~1.5 s after the answer has played; a button grade before then wins (the AI score is saved with it). No answer text, no real language code, no mic or no network: it says so and grades nothing.
 ## AI features (the AI app only, `lib/ai/`)
 

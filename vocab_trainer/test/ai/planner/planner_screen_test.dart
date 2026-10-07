@@ -309,6 +309,54 @@ void main() {
     await tester.runAsync(h.close);
   });
 
+  testWidgets('chatting after an overview: the note goes with you, and an '
+      'overview in reply becomes the overview', (tester) async {
+    // What happened on "Agro Business": asked to scale the course down in
+    // the chat, Claude answered with a whole new overview as data.
+    jellyStar(tester);
+    final planner = (await tester.runAsync(_Planner.open))!;
+    final h = planner.h;
+    final smaller = CourseOverview.fromJson({
+      ...overview.toJson(),
+      'title': 'Barcelona in 2 weeks',
+    });
+    planner.replies.addAll([
+      reply('How many new words a day?'),
+      reply(overview.encode()),
+      reply(smaller.encode()),
+    ]);
+    await tester.pumpWidget(planner.screen());
+    await settle(tester);
+    await tester.enterText(find.byType(TextField), 'Spanish for Barcelona');
+    await tester.tap(find.byTooltip('Send'));
+    await settleUntil(tester, () => shows('How many new words a day?'));
+    await tester.tap(find.text('Create overview'));
+    await settleUntil(tester, () => shows('Chat with Claude'));
+
+    await tester.tap(find.text('Chat with Claude'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Can we make it 2 weeks?');
+    await tester.tap(find.byTooltip('Send'));
+    await settleUntil(
+      tester,
+      () => find.text('Barcelona in 2 weeks').evaluate().isNotEmpty,
+    );
+
+    // The note went with your message.
+    final mine = (planner.sent.last['messages'] as List).last as Map;
+    expect(jsonEncode(mine['content']), contains('note from the app'));
+    // No raw data in the chat; the new overview is the overview.
+    expect(find.textContaining('"language_code"'), findsNothing);
+    final course = (await tester.runAsync(
+      () async => (await planner.store.plannerCourses()).single,
+    ))!;
+    expect(course.overview!.title, 'Barcelona in 2 weeks');
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(h.close);
+  });
+
   testWidgets('Edit course: progress report, revised plan, accept changes', (
     tester,
   ) async {
@@ -382,6 +430,8 @@ void main() {
     expect(last['role'], 'user');
     final content = last['content'] as List;
     expect(content[0]['text'], contains('[Written by the app'));
+    // What Claude can change, so it doesn't say it can't.
+    expect(content[0]['text'], contains('marked "to practise"'));
     expect(content[0]['text'], contains('${decks[0].id}, Survival basics'));
     expect(content[1]['text'], 'I only have 2 weeks now');
     expect(find.text('Sent to Claude with your message'), findsOneWidget);

@@ -170,22 +170,9 @@ class CardStore {
       'cards', {'mark': mark?.name, 'marked_at': mark == null ? null : toDbTime(at)},
       where: 'id = ?', whereArgs: [cardId]);
 
-  /// Undoes "Practise this": deletes its recorded Hard answer and, if you
-  /// haven't answered it since, its schedule, so it's a new card again.
-  Future<void> clearMarkedReviews(int cardId) => _db.transaction((txn) async {
-        await txn.delete('reviews',
-            where: 'card_id = ? AND input_method = ?',
-            whereArgs: [cardId, markedInput]);
-        final left = Sqflite.firstIntValue(await txn.rawQuery(
-                'SELECT COUNT(*) FROM reviews WHERE card_id = ?', [cardId])) ??
-            0;
-        if (left == 0) {
-          await txn.update('cards', CardSchedule.cleared,
-              where: 'id = ?', whereArgs: [cardId]);
-        }
-      });
-
-  /// The `input_method` of a "Practise this" card's recorded Hard answer.
+  /// The `input_method` a "to practise" card's recorded Hard answer had
+  /// before database version 5 (none are left; the queries below still
+  /// leave it out, to be safe).
   static const markedInput = 'marked';
 
   /// Logs one graded attempt. [rating] is the FSRS rating's number

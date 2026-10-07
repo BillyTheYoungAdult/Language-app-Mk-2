@@ -647,6 +647,7 @@ class _CourseDeckTile extends StatelessWidget {
         '$cards word${cards == 1 ? '' : 's'}',
         if (p != null && p.learned > 0) '${p.learned} learned',
         if (p != null && p.known > 0) '${p.known} known',
+        if (p != null && p.toPractise > 0) '${p.toPractise} to practise',
         if (p != null && p.due > 0) '${p.due} due',
         if (making)
           'making audio: ${audio.clipsMade} of ${audio.clipsTotal}'

@@ -39,9 +39,9 @@ class _HomeData {
     required this.courses,
   });
 
-  /// Base languages you have decks for, with how many decks each
-  /// ({`fr`: 2, `es`: 1}).
-  final Map<String, int> languages;
+  /// Base languages you have courses or decks for, with how many courses
+  /// each, and how many decks outside a course ({`fr`: (2, 1)}).
+  final Map<String, (int courses, int decks)> languages;
 
   /// Each of those languages' display name ({`fr`: French}), custom ones
   /// included.
@@ -89,19 +89,22 @@ class _DecksScreenState extends State<DecksScreen> {
     final queues = _screens.queues;
     final settings = _screens.settings;
     final courses = await _screens.courses.courses(onHome: true);
-    final onHome = {for (final c in courses) c.id};
     final allDecks = await _screens.library.store.decks();
 
-    // Group decks by base language: fr-FR and fr-CA are both "French". A
-    // course still being planned (not on Home yet) hides its decks.
-    final languages = <String, int>{};
+    // Group by base language: fr-FR and fr-CA are both "French". Count the
+    // courses on Home, and the decks that aren't in a course (a course still
+    // being planned hides its decks).
+    final languages = <String, (int, int)>{};
     for (final deck in allDecks) {
-      if (deck.courseId != null && !onHome.contains(deck.courseId)) continue;
+      if (deck.courseId != null) continue;
       final base = baseLanguage(deck.languageCode);
-      languages[base] = (languages[base] ?? 0) + 1;
+      final (c, d) = languages[base] ?? (0, 0);
+      languages[base] = (c, d + 1);
     }
     for (final course in courses) {
-      languages.putIfAbsent(baseLanguage(course.languageCode), () => 0);
+      final base = baseLanguage(course.languageCode);
+      final (c, d) = languages[base] ?? (0, 0);
+      languages[base] = (c + 1, d);
     }
     final names = {
       for (final base in languages.keys)
@@ -402,8 +405,8 @@ class _LanguageSwitcher extends StatelessWidget {
     required this.onSelected,
   });
 
-  /// {base language: number of decks}.
-  final Map<String, int> languages;
+  /// {base language: (courses, decks outside a course)}.
+  final Map<String, (int courses, int decks)> languages;
 
   /// {base language: display name}.
   final Map<String, String> names;
@@ -416,12 +419,17 @@ class _LanguageSwitcher extends StatelessWidget {
       tooltip: 'Choose language',
       onSelected: onSelected,
       itemBuilder: (_) => [
-        for (final MapEntry(key: language, value: decks) in languages.entries)
+        for (final MapEntry(key: language, value: (courses, decks))
+            in languages.entries)
           PopupMenuItem(
             value: language,
+            // e.g. "French · 2 courses", "Spanish · 1 course · 3 decks".
             child: Text(
-              '${names[language]} · '
-              '$decks deck${decks == 1 ? '' : 's'}',
+              [
+                names[language],
+                if (courses > 0) '$courses course${courses == 1 ? '' : 's'}',
+                if (decks > 0) '$decks deck${decks == 1 ? '' : 's'}',
+              ].join(' · '),
             ),
           ),
       ],

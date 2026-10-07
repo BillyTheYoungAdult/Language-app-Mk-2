@@ -142,7 +142,7 @@ void main() {
         // "La cerveza" is yours already.
         deckReply(
           ['hola', 'gracias', 'La cerveza'],
-          guesses: {'hola': 'known', 'gracias': 'rusty'},
+          guesses: {'hola': 'practise'},
         ),
         deckReply(['la cuenta', 'Gracias']), // In the first deck.
       ]);
@@ -160,13 +160,11 @@ void main() {
       expect(decks[0].model, ClaudeModel.sonnet);
       expect(decks[0].cost, greaterThan(0));
 
-      // Text only, in the real course, with Claude's guesses as marks.
+      // Text only, in the real course, with Claude's guesses as marks
+      // (never "I know this": that's yours to decide).
       final cards = await h.store.cardsInDeck(decks[0].deckId);
       expect(cards.every((c) => !c.hasAudio), isTrue);
-      expect([for (final c in cards) c.mark], [
-        CardMark.known,
-        CardMark.practise,
-      ]);
+      expect([for (final c in cards) c.mark], [CardMark.practise, null]);
       final real = (await h.courses.decks(course.courseId!));
       expect([for (final d in real) d.name], ['Survival basics', 'Eating out']);
       expect((await h.courses.course(course.courseId!))!.onHome, isFalse);
@@ -252,6 +250,51 @@ void main() {
     // ...and only the rest are asked for.
     expect(request[2]['text'], contains('About 8 cards'));
     expect(request[2]['text'], contains('Only greetings.'));
+  });
+
+  test('re-choosing the words to practise keeps the words', () async {
+    replies.addAll([
+      deckReply(['hola', 'adiós', 'buenas'], guesses: {'hola': 'practise'}),
+      deckReply(['la cuenta']),
+    ]);
+    final course = await acceptedCourse();
+    var decks = await store.courseDecks(course.id);
+    // You know "adiós" yourself: that stays.
+    final [_, adios, _] = await h.store.cardsInDeck(decks[0].deckId);
+    await h.store.setMark(adios.id, CardMark.known, DateTime(2026, 10, 7));
+
+    // Edit course asked for it (Accept changes puts the deck in line).
+    await store.replan(
+      decks[0].id,
+      overview.decks[0],
+      position: 0,
+      rewrite: false,
+      remark: true,
+    );
+    replies.add(
+      reply(
+        jsonEncode({
+          'practise': ['buenas'],
+        }),
+        model: 'claude-sonnet-5-5',
+      ),
+    );
+    await writer.writeAll(course);
+
+    decks = await store.courseDecks(course.id);
+    expect(decks[0].status, DeckStatus.written);
+    final cards = await h.store.cardsInDeck(decks[0].deckId);
+    expect([for (final c in cards) c.answerText], ['hola', 'adiós', 'buenas']);
+    expect([for (final c in cards) c.mark], [
+      null,
+      CardMark.known,
+      CardMark.practise,
+    ]);
+    // Claude saw the brief and only the words not learned or known.
+    final request = sent.last['messages'].single['content'] as String;
+    expect(request, contains(overview.brief));
+    expect(request, contains('→ buenas'));
+    expect(request, isNot(contains('adiós')));
   });
 
   test('carries on after the app was closed part-way', () async {

@@ -268,7 +268,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
       courseId: course.id,
       role: 'user',
       kind: MessageKind.chat,
-      content: text,
+      content: PlannerClient.chatContent(
+        text,
+        afterOverview: _messages.any((m) => m.kind == MessageKind.overview),
+      ),
       text: text,
     );
     setState(() {
@@ -279,6 +282,29 @@ class _PlannerScreenState extends State<PlannerScreen> {
     });
     try {
       final reply = await client.chat(course: course, history: _messages);
+      // Claude sometimes answers a chat message with a whole new overview
+      // (as data) instead of talking ("Agro Business", 2026-10-07). If so,
+      // it's treated as the overview, rather than shown as raw data.
+      final overview = _overviewIn(reply.text);
+      if (overview != null) {
+        final theirs = await _save(
+          reply,
+          MessageKind.overview,
+          'Claude wrote the overview: ${overview.title}',
+        );
+        if (course.status == PlanStatus.replanning) {
+          await widget.store.saveDraft(course.id, overview);
+        } else if (!course.accepted) {
+          await widget.store.saveOverview(course.id, overview);
+        }
+        if (!mounted) return;
+        setState(() {
+          _messages = [..._messages, theirs];
+          _chatOpen = false;
+        });
+        await _reloadCourse();
+        return;
+      }
       final theirs = await _save(reply, MessageKind.chat, reply.text);
       if (mounted) setState(() => _messages = [..._messages, theirs]);
     } on AiException catch (e) {
@@ -354,6 +380,17 @@ class _PlannerScreenState extends State<PlannerScreen> {
       await _takeBack(request, error: e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// The overview in a chat reply that is one (data with decks), or null
+  /// for an ordinary reply.
+  static CourseOverview? _overviewIn(String text) {
+    if (!text.trimLeft().startsWith('{')) return null;
+    try {
+      return CourseOverview.decode(text.trim());
+    } on Object {
+      return null;
     }
   }
 
@@ -503,6 +540,36 @@ class _PlannerScreenState extends State<PlannerScreen> {
     await _reloadCourse();
   }
 
+  /// "Edit description": the overview's while it's being planned (or the
+  /// draft's while editing), the real course's once accepted.
+  Future<void> _editDescription() async {
+    final course = _course!;
+    final courseId = course.courseId;
+    if (course.draft != null || courseId == null) {
+      return _editOverview(brief: false);
+    }
+    final real = await _actions.courses.course(courseId);
+    if (real == null || !mounted) return;
+    final text = await editText(
+      context,
+      title: 'About this course',
+      initial: real.description,
+      multiline: true,
+      allowEmpty: true,
+    );
+    if (text == null) return;
+    await _actions.courses.setDescription(courseId, text);
+    _actions.onChanged?.call();
+  }
+
+  /// "Edit course" for an accepted course not on Home yet: the same as on
+  /// Home, so the plan (or which words are to practise) can change first.
+  Future<void> _startEditing() async {
+    final course = _course!;
+    await _actions.startEditing(course);
+    await _load(select: course.id);
+  }
+
   Future<void> _stopEditing() async {
     await _actions.stopEditing(_course!);
     await _load();
@@ -611,6 +678,17 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 PopupMenuItem(
                   onTap: _editTitle,
                   child: const Text('Edit title'),
+                ),
+              if (course != null &&
+                  (course.courseId != null || overview != null))
+                PopupMenuItem(
+                  onTap: _editDescription,
+                  child: const Text('Edit description'),
+                ),
+              if (status == PlanStatus.accepted && course?.courseId != null)
+                PopupMenuItem(
+                  onTap: _startEditing,
+                  child: const Text('Edit course (chat about changes)'),
                 ),
               if (course != null && course.accepted && overview != null)
                 PopupMenuItem(
@@ -1012,7 +1090,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
     if (deck.isNew || !_realDecks.containsKey(deck.existingDeckId)) {
       return 'New deck';
     }
-    if (!deck.rewrite) return 'Kept as it is';
+    if (!deck.rewrite) {
+      return deck.remark ? 'Kept: words to practise re-chosen' : 'Kept as it is';
+    }
     final (_, started) = _realDecks[deck.existingDeckId]!;
     return started
         ? 'Kept: new words for the ones you haven\'t learned'

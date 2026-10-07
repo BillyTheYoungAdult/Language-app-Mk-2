@@ -77,7 +77,7 @@ Future<void> runVocabApp({
   );
   final courses = CourseStore(store.database);
   final scheduler = CardScheduler();
-  final marks = CardMarks(store, scheduler);
+  final marks = CardMarks(store);
   // One connection to Azure, shared by audio-making and grading. Null
   // without its key (ai_keys.json).
   final azure = hasAzureKey
@@ -88,12 +88,7 @@ Future<void> runVocabApp({
     courses: courses,
     maker: azure == null
         ? null
-        : DeckAudioMaker(
-            azure: azure,
-            library: library,
-            settings: settings,
-            marks: marks,
-          ),
+        : DeckAudioMaker(azure: azure, library: library, settings: settings),
     settings: settings,
     work: AndroidBackgroundWork(),
   );

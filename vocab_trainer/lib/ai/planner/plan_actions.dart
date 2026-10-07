@@ -152,10 +152,17 @@ class PlanActions {
       if (existing != null && !order.contains(existing.id)) {
         final finished = progress[existing.id]?.finished ?? false;
         final rewrite = deck.rewrite && !finished;
+        final remark = deck.remark && !rewrite && !finished;
         await library.store.renameDeck(existing.id, deck.title);
         final plan = planned[existing.id];
         if (plan != null) {
-          await planner.replan(plan.id, deck, position: i, rewrite: rewrite);
+          await planner.replan(
+            plan.id,
+            deck,
+            position: i,
+            rewrite: rewrite,
+            remark: remark,
+          );
         } else {
           // A deck added to the course by hand: the planner takes it on.
           await planner.addDeck(course.id, deck, deckId: existing.id,
@@ -163,7 +170,10 @@ class PlanActions {
           if (!rewrite) {
             final added = await planner.deckFor(existing.id);
             if (added != null) {
-              await planner.setDeckStatus(added.id, DeckStatus.written);
+              await planner.setDeckStatus(
+                added.id,
+                remark ? DeckStatus.remark : DeckStatus.written,
+              );
             }
           }
         }

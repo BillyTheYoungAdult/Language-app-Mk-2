@@ -37,6 +37,11 @@ import 'microphone.dart';
 import 'speech_detector.dart';
 import 'wav.dart';
 
+/// The longest it listens for one answer: 15 seconds, or longer with a long
+/// "silence before grading" (so a long pause can't be cut off).
+Duration maxListening(int silenceMs) =>
+    Duration(milliseconds: silenceMs + 10000 > 15000 ? silenceMs + 10000 : 15000);
+
 /// Scores a recording ([wav]) of [text] in [locale], 0–100, or null if
 /// there was no speech in it. Azure's `assess` in the app; a fake in tests.
 typedef Assess =
@@ -64,7 +69,7 @@ class PronunciationGrader extends ChangeNotifier implements SessionAddOn {
     required this._assess,
     this._grace = const Duration(milliseconds: 1500),
     this._timeout = const Duration(seconds: 10),
-    this._maxLength = const Duration(seconds: 15),
+    this._maxLength,
   }) {
     _session.addListener(_onSession);
     unawaited(_startMicService());
@@ -92,7 +97,9 @@ class PronunciationGrader extends ChangeNotifier implements SessionAddOn {
 
   /// How long to wait for Azure's score.
   final Duration _timeout;
-  final Duration _maxLength;
+  /// The longest it listens; null for [maxListening] at the current
+  /// silence setting (tests pass their own).
+  final Duration? _maxLength;
 
   final _commands = StreamController<Command>.broadcast();
 
@@ -214,7 +221,7 @@ class PronunciationGrader extends ChangeNotifier implements SessionAddOn {
     _listeningTurn = turn;
     _detector = SpeechDetector(
       silenceToFinish: Duration(milliseconds: _settings.silenceMs),
-      maxLength: _maxLength,
+      maxLength: _maxLength ?? maxListening(_settings.silenceMs),
     );
     _recording = BytesBuilder(copy: false);
     _show(GraderStage.listening);

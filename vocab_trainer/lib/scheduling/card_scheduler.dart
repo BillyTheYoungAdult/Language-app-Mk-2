@@ -25,10 +25,15 @@ class CardScheduler {
   /// [enableFuzzing] adds a little randomness to long intervals so cards
   /// learned together don't stay clumped together forever. Tests turn it off
   /// to get exact, repeatable dates.
-  CardScheduler({bool enableFuzzing = true})
+  ///
+  /// [graduating] leaves out the learning steps: a new card answered
+  /// correctly goes straight to review (a few days away) instead of coming
+  /// back in 1 and then 10 minutes. For "to practise" words, which you've
+  /// met before.
+  CardScheduler({bool enableFuzzing = true, bool graduating = false})
       : _fsrs = fsrs.Scheduler(
           desiredRetention: 0.9,
-          learningSteps: _learningSteps,
+          learningSteps: graduating ? const [] : _learningSteps,
           relearningSteps: _relearningSteps,
           enableFuzzing: enableFuzzing,
         );

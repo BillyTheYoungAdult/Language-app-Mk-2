@@ -1,34 +1,31 @@
-// I know this / Practise this / Don't know, on one card.
+// I know this / To practise / To learn, on one card.
 //
-//   I know this     never drilled (Learn and Review leave it out), shown
-//                   greyed out, and counts as learned. Can be undone.
-//   Practise this   for a word you've met before: its first answer is
-//                   recorded as Hard (input "marked"), so it skips the
-//                   learning steps and comes back in a day or two. A card
-//                   with no audio yet gets that answer when its audio is made.
-//   Don't know      an ordinary new card (the default).
+//   I know this   never drilled (Learn and Review leave it out), shown
+//                 greyed out, and counts as learned. Can be undone.
+//   To practise   a word you've probably met before. It comes up when you
+//                 learn the deck it's in, like any other; answered right
+//                 the first time, it's learned there and then (it skips the
+//                 learning steps: see ReviewService). It counts as learned
+//                 once you've gone over it.
+//   To learn      an ordinary new card (the default).
 //
-// Practise and Don't know only make sense before you've answered a card in a
-// session; after that, FSRS has your real answers. "I know this" works on
+// To practise and To learn only make sense before you've answered a card in
+// a session; after that, FSRS has your real answers. "I know this" works on
 // any card.
-
-import 'package:fsrs/fsrs.dart' show Rating;
 
 import '../data/card_store.dart';
 import '../data/models.dart';
-import 'card_scheduler.dart';
 
 class CardMarks {
-  CardMarks(this._store, this._scheduler, {DateTime Function()? clock})
+  CardMarks(this._store, {DateTime Function()? clock})
       : _clock = clock ?? DateTime.now;
 
   final CardStore _store;
-  final CardScheduler _scheduler;
   final DateTime Function() _clock;
 
-  /// Marks [card] (null: Don't know). [answered] says whether you've
-  /// answered it in a session; if so, only I know this (and undoing it)
-  /// changes anything.
+  /// Marks [card] (null: To learn). [answered] says whether you've answered
+  /// it in a session; if so, only I know this (and undoing it) changes
+  /// anything.
   Future<void> set(VocabCard card, CardMark? mark,
       {required bool answered}) async {
     if (mark == card.mark) return;
@@ -39,29 +36,6 @@ class CardMarks {
       await _store.setMark(card.id, keep, now);
       return;
     }
-    if (card.mark == CardMark.practise) {
-      // No longer "practise": take back its recorded answer.
-      await _store.clearMarkedReviews(card.id);
-    }
     await _store.setMark(card.id, mark, now);
-    if (mark == CardMark.practise && card.hasAudio) {
-      final fresh = await _store.card(card.id);
-      if (fresh != null) await applyPractise(fresh);
-    }
-  }
-
-  /// A "Practise this" card's first answer, graded Hard, unless it has one.
-  /// Called when it's marked (if it has audio) or when its audio is made.
-  Future<void> applyPractise(VocabCard card) async {
-    if (card.mark != CardMark.practise || card.schedule != null) return;
-    final now = _clock();
-    await _store.recordReview(
-      cardId: card.id,
-      rating: Rating.hard.value,
-      reviewedAt: now,
-      inputMethod: CardStore.markedInput,
-      schedule: _scheduler.review(
-          cardId: card.id, current: null, rating: Rating.hard, at: now),
-    );
   }
 }

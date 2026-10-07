@@ -8,6 +8,7 @@ import 'package:vocab_trainer/data/card_store.dart';
 import 'package:vocab_trainer/data/models.dart';
 import 'package:vocab_trainer/scheduling/card_scheduler.dart';
 import 'package:vocab_trainer/scheduling/study_queues.dart';
+import 'package:vocab_trainer/session/commands.dart';
 
 import '../helpers/core_harness.dart';
 
@@ -127,34 +128,61 @@ void main() {
     Future<VocabCard> fresh(VocabCard card) async =>
         (await h.store.card(card.id))!;
 
-    test('Practise this records a Hard answer; Don\'t know takes it back', () async {
+    test('To practise waits for its deck, and isn\'t learned until gone over',
+        () async {
+      final id = await h.courses.create(
+        title: 'Spanish',
+        languageCode: 'es-ES',
+        deckIds: [deckId],
+        now: now,
+      );
       await h.marks.set(cards[0], CardMark.practise, answered: false);
-      var card = await fresh(cards[0]);
+      final card = await fresh(cards[0]);
       expect(card.mark, CardMark.practise);
-      expect(card.isNew, isFalse); // Straight into review.
-      expect(await h.store.reviewHistory(deckId), {
-        card.id: [Rating.hard.value],
-      });
-      // It doesn't count as answered in a session.
-      expect(await h.store.answeredCards(deckId), isEmpty);
-
-      await h.marks.set(card, null, answered: false);
-      card = await fresh(card);
-      expect(card.mark, isNull);
+      // Nothing recorded: it's still new, comes up in Learn, and isn't
+      // learned yet (nor due for review).
       expect(card.isNew, isTrue);
       expect(await h.store.reviewHistory(deckId), isEmpty);
+      expect(await h.store.countNew(deckId), 2);
+      expect(await h.courses.learnedCount(id), 0);
+      expect((await h.courses.deckProgress(id, now))[deckId]!.toPractise, 1);
+
+      // Back to To learn.
+      await h.marks.set(card, null, answered: false);
+      expect((await fresh(card)).mark, isNull);
     });
 
-    test('a text-only card gets its Practise answer when its audio is made', () async {
-      final textDeck = await h.deck('Later', ['luego']);
-      final card = (await h.store.cardsInDeck(textDeck)).single;
-      await h.marks.set(card, CardMark.practise, answered: false);
-      expect((await fresh(card)).isNew, isTrue);
+    test('To practise, right first time: learned, no learning steps', () async {
+      await h.marks.set(cards[0], CardMark.practise, answered: false);
+      await h.marks.set(cards[1], CardMark.practise, answered: false);
+      final reviews = h.screens.reviews;
+      final right = await reviews.record(
+        await fresh(cards[0]),
+        const Grade(Rating.good, InputMethod.button),
+        now,
+      );
+      // Straight to review, days away: it won't come back this session.
+      expect(right.schedule!.state, 2);
+      expect(right.schedule!.due.difference(now).inDays, greaterThanOrEqualTo(1));
 
-      await h.audio.generate([(await h.store.deck(textDeck))!]);
-      final made = await fresh(card);
-      expect(made.hasAudio, isTrue);
-      expect(made.isNew, isFalse);
+      // Wrong the first time: learned like any new word (back in a minute).
+      final wrong = await reviews.record(
+        await fresh(cards[1]),
+        const Grade(Rating.again, InputMethod.button),
+        now,
+      );
+      expect(wrong.schedule!.state, 1);
+      expect(wrong.schedule!.due.difference(now).inMinutes, lessThan(20));
+    });
+
+    test('an ordinary new word still goes through the learning steps', () async {
+      final card = await h.screens.reviews.record(
+        await fresh(cards[0]),
+        const Grade(Rating.good, InputMethod.button),
+        now,
+      );
+      expect(card.schedule!.state, 1);
+      expect(card.schedule!.due.difference(now).inMinutes, lessThan(20));
     });
 
     test('once answered, only "I know this" (and undoing it) changes', () async {

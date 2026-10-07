@@ -36,8 +36,9 @@ enum CardMark {
   /// Never drilled, and counts as learned.
   known,
 
-  /// Already met: its first answer is recorded as Hard (once it has audio),
-  /// so it skips the learning steps and comes back in a day or two.
+  /// To practise: probably met before. It comes up when its deck is learned;
+  /// answered right the first time, it's learned there and then (it skips
+  /// the learning steps).
   practise;
 
   static CardMark? fromDb(Object? value) =>
@@ -304,16 +305,6 @@ class CardSchedule {
         'fsrs_due': toDbTime(due),
         'fsrs_last_review': lastReview == null ? null : toDbTime(lastReview!),
       };
-
-  /// The columns of a card with no schedule (never answered).
-  static const Map<String, Object?> cleared = {
-    'fsrs_state': null,
-    'fsrs_step': null,
-    'fsrs_stability': null,
-    'fsrs_difficulty': null,
-    'fsrs_due': null,
-    'fsrs_last_review': null,
-  };
 }
 
 /// Formats a time for the database: UTC, to the millisecond, e.g.

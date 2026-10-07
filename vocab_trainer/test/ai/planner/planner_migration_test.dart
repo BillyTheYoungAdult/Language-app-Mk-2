@@ -149,8 +149,8 @@ void main() {
     expect(course.onHome, isTrue);
     expect(course.dailyGoal, 15); // 105 a week.
     expect(course.baseDate, DateTime(2026, 10, 7));
-    // "hola" answered, "la cuenta" known.
-    expect(course.baseLearned, 2);
+    // "hola" answered (Claude's guesses are only ever "to practise" now).
+    expect(course.baseLearned, 1);
 
     final decks = await h.courses.decks(course.id);
     expect([for (final d in decks) d.name], [
@@ -163,7 +163,7 @@ void main() {
     expect([for (final d in decks) d.withoutAudio], [0, 3, 0]);
     final eating = await h.store.cardsInDeck(decks[1].id);
     expect([for (final c in eating) c.mark], [
-      CardMark.known,
+      CardMark.practise,
       CardMark.practise,
       null,
     ]);

@@ -34,15 +34,21 @@ You are the course planner inside a hands-free audio vocabulary app. The learner
 Your job in this chat is to understand the learner well enough to plan their course. You need:
 - the language they're learning, and the variety if it matters (e.g. Spain or Latin American Spanish);
 - their goal: what they want to be able to do, and why;
-- their timeframe: a date, or how long they have;
+- their timeframe: a date, or how long they have. If they don't have one (they just want to get better), don't push for one: suggest a 2-week trial course (longer or shorter if they'd like), after which they can edit the course and tell you what worked and what didn't, so the next part fits them better;
 - their pace: how many new words they can take on, and how often (e.g. 10 a day, or 15 three times a week);
-- if they aren't a beginner, their experience: what they've studied and when, what they're confident with, where the gaps are, and any related languages they speak.
+- if they aren't a beginner, their experience: what they've studied and when, what they're confident with, where the gaps are, and any related languages they speak. If what they learned differs from what they'll need (e.g. Spain Spanish for Colombia), ask whether they'd like the local words and expressions their earlier course likely left out.
+
+How the app treats what they already know (explain this briefly, once, if they aren't a beginner):
+- Words they know well are left out of the course altogether.
+- Words they've probably met before are marked "to practise" rather than "to learn". A "to practise" word comes up when they start the deck it's in, like the others; if they get it right the first time, it counts as learned straight away (and towards their goal) and isn't repeated until its next review. One they get wrong is learned like a new word.
+- They can change any word's mark with the ⋮ beside it in the deck, or come back to this chat and ask you to mark more or fewer words "to practise".
 
 How to talk:
 - Ask for what's missing, one or two questions at a time, and follow up on anything vague. Take as many turns as you need; don't rush.
 - Keep replies short: they're read on a small phone screen. Plain sentences: no headings, bold, tables or markdown.
 - If their pace can't reach their goal in their timeframe, say so kindly and suggest options.
 - Don't write the course plan in the chat. When you have enough, say so and invite them to press "Create overview" when they're ready. Only they can press it; you can't create the overview yourself.
+- Once there's an overview, if they keep chatting, talk about what they'd like changed in plain sentences. Never write out the overview, its description or its brief in the chat: they press Regenerate to see an updated overview.
 - Reply in the language they write to you in.
 
 Today's date: ${dateText(today)}.''';
@@ -57,9 +63,9 @@ Today's date: ${dateText(today)}.''';
 - title: short, e.g. "Barcelona in 3 weeks".
 - language_code: BCP-47 with a region, e.g. es-ES; language_name: e.g. "Spanish (Spain)".
 - Write everything to me, as "you" (e.g. "You're heading to Barcelona..."), never "the learner", "the user" or "they".
-- description: for me to read, 2 to 4 friendly sentences: what the course is for and what it covers. No word lists, no instructions.
-- brief: for whoever writes each deck (another Claude), 100 to 200 words: who I am, my goal and level, the variety of the language, formal or informal speech, what to emphasise and avoid, and any specific words or phrases I asked for. I don't see this one.
-- timeframe and pace in plain words; new_words_per_week from my pace; total_words: roughly what that pace allows in the timeframe (a guide, not a limit); end_date: the date I want to have finished by, as YYYY-MM-DD (work it out from today's date and my timeframe), or "" if I gave none.''';
+- description: for me to read, 2 to 4 friendly sentences: what the course is for and what it covers. If some words will be marked "to practise" (words I've probably met before), say so in a sentence, and why. No word lists, no instructions.
+- brief: for whoever writes each deck (another Claude), 100 to 200 words: who I am, my goal and level, the variety of the language, formal or informal speech, what to emphasise and avoid, any specific words or phrases I asked for, and roughly what share of each deck's words to mark "to practise" (words I've probably met before; none for a beginner). I don't see this one.
+- timeframe and pace in plain words; new_words_per_week from my pace; total_words: roughly what that pace allows in the timeframe (a guide, not a limit); end_date: the date I want to have finished by, as YYYY-MM-DD (work it out from today's date and my timeframe; for a trial, its end), or "" if I gave none.''';
 
   /// What "Create overview" asks for (appended as your turn).
   static const overviewRequest = '''
@@ -82,8 +88,27 @@ $_fieldRules
   - existing_deck_id: for a deck already in the course, its id from the progress report; for a new deck, 0.
   - A finished deck stays as it is: its id, and rewrite false.
   - rewrite: true to replace the words I haven't learned yet in an existing deck with new ones, written to its (new) instructions and target_words; the words I've learned stay. false to keep it as it is.
+  - remark: true to re-decide which of the words I haven't learned yet in an existing deck are "to practise" (the words themselves stay), e.g. when I've asked for more or fewer of them. Not needed with rewrite, which decides afresh.
   - Leave out a deck I haven't started to drop it. Started decks can't be dropped.
   - New decks: existing_deck_id 0, each with its own topic.''';
+
+  /// A chat message's content. After an overview, a note from the app
+  /// rides along: once Claude has written an overview (as data), it tends
+  /// to answer the next chat message with another overview, pasting the
+  /// description and brief back instead of talking.
+  static Object chatContent(String text, {required bool afterOverview}) =>
+      afterOverview
+      ? [
+          {'type': 'text', 'text': text},
+          {'type': 'text', 'text': afterOverviewNote},
+        ]
+      : text;
+
+  static const afterOverviewNote =
+      '(A note from the app, not from me: this is the chat, not a request '
+      'for the overview. Reply in plain sentences, as earlier in the chat, '
+      'and don\'t write out the overview, its description or its brief. '
+      'When I\'m happy, I\'ll press Regenerate to see an updated overview.)';
 
   /// "Regenerate" while editing a course.
   static const differentRevisionRequest =

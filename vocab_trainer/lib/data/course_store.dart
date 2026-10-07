@@ -16,6 +16,7 @@ class DeckProgress {
     required this.answered,
     required this.toLearn,
     required this.due,
+    this.toPractise = 0,
   });
 
   final int cards;
@@ -34,6 +35,9 @@ class DeckProgress {
 
   /// Due for review now.
   final int due;
+
+  /// Marked "to practise" and not gone over yet.
+  final int toPractise;
 
   bool get started => answered > 0;
   bool get finished => cards > 0 && learned >= cards;
@@ -203,7 +207,9 @@ class CourseStore {
           AND (c.mark IS NULL OR c.mark != 'known') THEN 1 ELSE 0 END)
           AS to_learn,
         SUM(CASE WHEN c.fsrs_due IS NOT NULL AND c.fsrs_due <= ?
-          AND (c.mark IS NULL OR c.mark != 'known') THEN 1 ELSE 0 END) AS due
+          AND (c.mark IS NULL OR c.mark != 'known') THEN 1 ELSE 0 END) AS due,
+        SUM(CASE WHEN c.mark = 'practise' AND c.fsrs_due IS NULL
+          THEN 1 ELSE 0 END) AS to_practise
       FROM decks d LEFT JOIN cards c ON c.deck_id = d.id
       WHERE d.course_id = ?
       GROUP BY d.id''', [toDbTime(now), courseId]);
@@ -217,6 +223,7 @@ class CourseStore {
           answered: n(row['answered']),
           toLearn: n(row['to_learn']),
           due: n(row['due']),
+          toPractise: n(row['to_practise']),
         ),
     };
   }

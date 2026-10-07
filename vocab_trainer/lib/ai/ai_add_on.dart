@@ -152,6 +152,7 @@ class AiAddOn extends AddOn {
         run: (_) => _courseWriter.rewrite(course, deck),
       ),
     ),
+    DeckStatus.remark => const DeckNote('Re-choosing its words to practise…'),
     DeckStatus.written => null,
   };
 

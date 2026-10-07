@@ -7,7 +7,6 @@ import '../data/deck_library.dart';
 import '../data/languages.dart';
 import '../data/models.dart';
 import '../data/settings.dart';
-import '../scheduling/card_marks.dart';
 import '../support/service_exception.dart';
 import 'azure_speech.dart';
 
@@ -16,13 +15,11 @@ class DeckAudioMaker {
     required this._azure,
     required this._library,
     required this._settings,
-    required this._marks,
   });
 
   final AzureSpeech _azure;
   final DeckLibrary _library;
   final Settings _settings;
-  final CardMarks _marks;
 
   /// Reads aloud every card in [deck] that has no audio, saving each one as
   /// it's made. [onClip] hears about each clip (two per card); [stopped] is
@@ -67,11 +64,6 @@ class DeckAudioMaker {
       final answer = await _azure.speak(card.answerText!.trim(), answerVoice);
       onClip?.call(++made, total);
       await _library.saveCardAudio(card, prompt: prompt, answer: answer);
-      if (card.mark == CardMark.practise) {
-        // Its recorded Hard answer waited for the audio.
-        final saved = await _library.store.card(card.id);
-        if (saved != null) await _marks.applyPractise(saved);
-      }
       done++;
     }
     return done;

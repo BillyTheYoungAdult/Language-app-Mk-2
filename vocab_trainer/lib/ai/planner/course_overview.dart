@@ -17,6 +17,7 @@ class PlannedDeck {
     required this.instructions,
     this.existingDeckId = 0,
     this.rewrite = false,
+    this.remark = false,
   });
 
   final String title;
@@ -39,6 +40,10 @@ class PlannedDeck {
   /// that existing deck with new ones (your learned words stay).
   final bool rewrite;
 
+  /// When editing a course: re-choose which of that existing deck's words
+  /// you haven't learned yet are "to practise" (the words stay).
+  final bool remark;
+
   bool get isNew => existingDeckId == 0;
 
   Map<String, Object> toJson() => {
@@ -49,6 +54,7 @@ class PlannedDeck {
     'instructions': instructions,
     if (existingDeckId != 0) 'existing_deck_id': existingDeckId,
     if (rewrite) 'rewrite': true,
+    if (remark) 'remark': true,
   };
 
   factory PlannedDeck.fromJson(Map json) => PlannedDeck(
@@ -59,6 +65,7 @@ class PlannedDeck {
     instructions: '${json['instructions'] ?? ''}'.trim(),
     existingDeckId: (json['existing_deck_id'] as num?)?.toInt() ?? 0,
     rewrite: json['rewrite'] == true,
+    remark: json['remark'] == true,
   );
 }
 
@@ -249,6 +256,7 @@ class CourseOverview {
             ..._deckProperties,
             'existing_deck_id': {'type': 'integer'},
             'rewrite': {'type': 'boolean'},
+            'remark': {'type': 'boolean'},
           },
           'required': [
             'title',
@@ -258,6 +266,7 @@ class CourseOverview {
             'instructions',
             'existing_deck_id',
             'rewrite',
+            'remark',
           ],
           'additionalProperties': false,
         },

@@ -64,6 +64,8 @@ class CourseWriter extends ChangeNotifier {
         if (deck.status == DeckStatus.planned ||
             deck.status == DeckStatus.writing) {
           await _write(course, deck);
+        } else if (deck.status == DeckStatus.remark) {
+          await _remark(course, deck);
         }
       }
     } finally {
@@ -153,6 +155,47 @@ class CourseWriter extends ChangeNotifier {
       await _planner.setDeckStatus(deck.id, DeckStatus.failed, error: e.message);
     } on Object catch (e) {
       await _planner.setDeckStatus(deck.id, DeckStatus.failed, error: '$e');
+    }
+    notifyListeners();
+  }
+
+  /// Re-chooses which of a deck's words you haven't learned yet are "to
+  /// practise" (asked for in Edit course). The words stay; so does any you
+  /// marked "I know this".
+  Future<void> _remark(PlannedCourse course, CourseDeck deck) async {
+    try {
+      final cards = [
+        for (final card in await _store.cardsInDeck(deck.deckId))
+          if (card.isNew && !card.isKnown && card.answerText != null) card,
+      ];
+      if (cards.isNotEmpty) {
+        final practise = await _writer!.remark(
+          overview: course.overview!,
+          deck: deck,
+          words: [
+            for (final c in cards)
+              (prompt: c.promptText ?? '', answer: c.answerText!),
+          ],
+          effort: course.effort,
+        );
+        final now = DateTime.now();
+        for (final card in cards) {
+          final mark = practise.contains(card.answerText!.trim())
+              ? CardMark.practise
+              : null;
+          if (mark != card.mark) await _store.setMark(card.id, mark, now);
+        }
+      }
+      await _planner.setDeckStatus(deck.id, DeckStatus.written);
+      _onDeckWritten?.call(course);
+    } on Object catch (e) {
+      // Left waiting: it's tried again the next time the course is written
+      // (when the planner opens it). The words are fine as they are.
+      await _planner.setDeckStatus(
+        deck.id,
+        DeckStatus.remark,
+        error: e is AiException ? e.message : '$e',
+      );
     }
     notifyListeners();
   }

@@ -18,7 +18,9 @@ import 'models.dart';
 /// 3: decks.in_review_all, to leave a deck out of "Review".
 /// 4: courses; decks in a course, and waiting for their audio; card marks
 ///    (I know this / Practise this).
-const schemaVersion = 4;
+/// 5: "to practise" words wait for their deck instead of being reviewed
+///    straight away; Claude's guesses no longer mark words known.
+const schemaVersion = 5;
 
 /// Opens (creating or upgrading if needed) the app's database.
 ///
@@ -46,6 +48,7 @@ Future<Database> openAppDatabase({
         await _upgradeToVersion2(db);
         await _upgradeToVersion3(db);
         await _upgradeToVersion4(db);
+        await upgradeToVersion5(db);
       },
       // An existing database from an older app version: apply each step it
       // hasn't had yet. sqflite runs this inside a transaction, so a failed
@@ -54,6 +57,7 @@ Future<Database> openAppDatabase({
         if (oldVersion < 2) await _upgradeToVersion2(db);
         if (oldVersion < 3) await _upgradeToVersion3(db);
         if (oldVersion < 4) await _upgradeToVersion4(db);
+        if (oldVersion < 5) await upgradeToVersion5(db);
       },
     ),
   );
@@ -160,6 +164,36 @@ Future<void> _upgradeToVersion4(Database db) async {
   for (final column in ['mark TEXT', 'marked_at TEXT']) {
     await db.execute('ALTER TABLE cards ADD COLUMN $column');
   }
+}
+
+/// "To practise" reworked (talked through on 2026-10-07):
+/// - A "to practise" card no longer gets a Hard answer recorded up front
+///   (which put whole decks you hadn't started up for review at once).
+///   Those recorded answers go, and the card is new again: it comes up when
+///   you learn its deck, and right first time it's learned.
+/// - Claude's guesses no longer mark words "I know this": those become "to
+///   practise". (A guess was saved with the card, so its mark has the card's
+///   own time; a mark you set came later, and stays.)
+/// - What counts as learned changed, so every course's progress is counted
+///   afresh from today.
+@visibleForTesting
+Future<void> upgradeToVersion5(Database db) async {
+  await db.execute("DELETE FROM reviews WHERE input_method = 'marked'");
+  await db.execute('''
+    UPDATE cards SET fsrs_state = NULL, fsrs_step = NULL,
+      fsrs_stability = NULL, fsrs_difficulty = NULL, fsrs_due = NULL,
+      fsrs_last_review = NULL
+    WHERE fsrs_due IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.card_id = cards.id)''');
+  await db.execute('''
+    UPDATE cards SET mark = 'practise'
+    WHERE mark = 'known' AND source = 'ai' AND marked_at = created_at''');
+  await db.execute('''
+    UPDATE courses SET base_date = ?, base_learned = (
+      SELECT COUNT(*) FROM cards c JOIN decks d ON d.id = c.deck_id
+      WHERE d.course_id = courses.id
+        AND (c.fsrs_due IS NOT NULL OR c.mark = 'known'))''',
+      [toDbDate(DateTime.now())]);
 }
 
 /// Replays every logged review through FSRS, in order, to work out each

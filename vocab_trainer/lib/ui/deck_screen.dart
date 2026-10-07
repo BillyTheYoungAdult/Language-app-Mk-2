@@ -1,7 +1,7 @@
 // One deck: Review and Learn buttons with their counts, its audio (Generate
 // when cards are waiting for it), and its cards with play buttons, last
 // results and when each is due. Each card's ⋮ menu marks it I know this /
-// Practise this / Don't know, or deletes it; known cards are greyed out.
+// To practise / To learn, or deletes it; known cards are greyed out.
 // Also where a deck is deleted. Add-ons can put something at the top (the AI
 // app's planner: the deck's instructions, Edit deck and Rewrite).
 
@@ -252,7 +252,9 @@ class _DeckScreenState extends State<DeckScreen> {
                     ? 'known'
                     : !card.hasAudio
                         ? 'no audio yet'
-                        : describeDue(card.schedule, now),
+                        : card.isNew && card.mark == CardMark.practise
+                            ? 'to practise'
+                            : describeDue(card.schedule, now),
                 onPlay: _play,
                 onChoose: (choice) => _choose(card, wasAnswered, choice),
               );
@@ -399,9 +401,9 @@ class _CardTile extends StatelessWidget {
             item(_CardChoice.known, 'I know this: stop drilling it'),
         ] else ...[
           item(_CardChoice.known, 'I know this', checked: mark == CardMark.known),
-          item(_CardChoice.practise, 'Practise this',
+          item(_CardChoice.practise, 'To practise',
               checked: mark == CardMark.practise),
-          item(_CardChoice.dontKnow, 'Don\'t know', checked: mark == null),
+          item(_CardChoice.dontKnow, 'To learn', checked: mark == null),
         ],
         const PopupMenuDivider(),
         const PopupMenuItem(

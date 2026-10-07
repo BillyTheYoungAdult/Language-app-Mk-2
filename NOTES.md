@@ -787,7 +787,7 @@ The biggest change so far. The line between the two apps moved: **the AI app is 
 - **Cards can wait for their audio:** text-only cards can't be learned until Generate reads them aloud; the deck screen says how many are waiting. Each card is saved as soon as its audio is made, so **Stop keeps what's done**.
 - **Keep the next deck ready** (Settings → Audio, on): opening a course, learning from it, or adding it to Home quietly makes the audio for the deck you're on and the next one.
 - **Notifications:** asked for the first time audio is made; Settings → Notifications shows whether they're on and turns them on (or opens Android's page if it won't ask again).
-- **Marks** (each card's ⋮ on a deck screen): I know this (greyed out, never drilled, counts as learned), Practise this (its first answer is recorded as Hard), Don't know, Delete card. Claude's guesses come pre-ticked.
+- **Marks** (each card's ⋮ on a deck screen): I know this (greyed out, never drilled, counts as learned), To practise, To learn, Delete card. Claude's guesses come pre-ticked. (Reworked: see the next section.)
 - **Planner:** the title is a list of its courses; Edit title in ⋮; the overview has **About this course** (for you) and **Claude's brief** (for Claude) with ⓘ and ✎; after Accept, the course shows as on Home, with **Add to Home screen**, which moves it out of the planner.
 - **Edit course** (AI app): back to the planner with your progress report in the chat, Update overview, the revised plan (kept / rewritten / new / dropped), Accept changes.
 - **Create with AI** now saves the list straight away as a text-only deck and makes its audio in the background (no waiting on that screen).
@@ -839,3 +839,29 @@ Once the plain app needed courses, keeping them in the AI folder would have mean
 - **Popup menu values can't be null:** a menu item whose value is null counts as "nothing chosen", so the planner's list uses course ids, with -1 for New course.
 - **`typedef AiException = ServiceException`:** a second name for the same class, so the AI code kept its old name while the core uses the new one.
 - **`ValueNotifier` as a doorbell:** the AI add-on rings one when a deck is written; Home and course screens listen and reload.
+
+## "To practise" reworked, trials, and the planner's chat (2026-10-07)
+
+### What changed
+
+- **To practise** words now come up when you learn the deck they're in, like any other word. Get one right the first time and it's learned there and then: no repeats in 1 and 10 minutes, its first review a few days later, and it counts towards your goal. Get it wrong and it's learned like a new word. A session shows "To practise: get it right and it's learned" above such a card; a deck screen labels it "to practise"; a course's deck shows how many are left.
+- **Claude only ever marks words "to practise"**, never "I know this" (that's yours to decide). If you aren't a beginner, Claude explains how this works in the chat, and the course description says some words are marked to practise, and why.
+- **The card menu** reads I know this / To practise / To learn / Delete card.
+- **No deadline:** Claude suggests a 2-week trial course instead of pushing for one, then you edit the course and tell it what worked.
+- **Claude asks about dialect** when what you learned differs from where you're going.
+- **Keep chatting after an overview:** Claude talks rather than pasting the overview back. (On "Agro Business", "scale it down to 2 weeks" got the whole overview back as raw data: Claude copying its previous turn. If it ever happens again, the app treats such a reply as the new overview.)
+- **The planner's ⋮** has Edit description, and Edit course for an accepted course not on Home yet.
+- **More or fewer to practise:** ask Claude through Edit course; on Accept changes it re-chooses which words not learned yet are to practise (the words stay).
+- **Home's language list** counts courses (and decks outside one).
+- **Silence before grading:** 3 s by default, up to 10 s; the listening limit stretches to match.
+
+### Why the old way went wrong
+
+A "Practise this" card used to get a Hard answer recorded the moment its audio was made. So whole decks you hadn't started became due for review together; they counted as learned straight away; and the progress goal line started from Claude's guesses and climbed from there, so the course looked like finishing early. Claude also marked some words "I know this", which quietly took them out of the course.
+
+### How it works now
+
+- **Two schedulers** (`lib/session/review_recorder.dart`): FSRS with the usual learning steps, and one with none. A "to practise" card answered right for the first time goes through the second, which sends it straight to review. Like having two config dicts in Python and picking one per call.
+- **Database version 5** (`lib/data/database.dart`) repaired what was already on your phone: the recorded Hard answers were deleted (those cards are new again, waiting for their deck); Claude's "known" guesses became "to practise" (told apart from yours because a guess was saved at the same moment as its card); and every course's progress is counted afresh from today.
+- **Claude's instructions** (`planner_client.dart`) changed: the trial, dialect, explaining "to practise", and talking (not pasting) after an overview. A course's instructions are frozen when it starts, so these apply to **courses started from now on**. For older courses, the "talk, don't paste" part also rides along as a short note from the app on each chat message after an overview, so it works there too.
+- **Re-choosing words to practise** (`course_writer.dart`, `deck_writer.dart`): a revised plan can mark a deck `remark`. On Accept changes the deck waits ("remark"), and the writer sends Claude the brief and the deck's words not yet learned or known; Claude returns the ones to mark; the rest become "to learn". If it fails, it tries again the next time the planner opens the course.

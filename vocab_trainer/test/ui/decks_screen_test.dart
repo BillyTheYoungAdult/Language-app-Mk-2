@@ -104,6 +104,13 @@ void main() {
     expect(find.text('Still planning'), findsNothing);
     expect(find.text('Hidden course'), findsNothing);
 
+    // The language list counts courses (and decks outside one).
+    await tester.tap(find.byTooltip('Choose language'));
+    await tester.pumpAndSettle();
+    expect(find.text('Spanish · 1 course · 1 deck'), findsOneWidget);
+    await tester.tap(find.text('Spanish · 1 course · 1 deck'));
+    await settleUntil(tester, () => shows('Barcelona in 3 weeks'));
+
     // Opening it: progress, its description, Learn (only cards with
     // audio), and its decks in order.
     await tester.tap(find.text('Barcelona in 3 weeks'));

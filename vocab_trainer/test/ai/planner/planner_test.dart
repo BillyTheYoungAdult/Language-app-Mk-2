@@ -322,6 +322,26 @@ void main() {
       ]);
     });
 
+    test('after an overview, a chat message carries the app\'s note', () {
+      // Before: just your words, as always.
+      expect(PlannerClient.chatContent('Hi', afterOverview: false), 'Hi');
+      // After: your words, then the note asking for plain sentences rather
+      // than another overview.
+      final content =
+          PlannerClient.chatContent('More food words', afterOverview: true)
+              as List;
+      expect(content[0], {'type': 'text', 'text': 'More food words'});
+      expect(content[1]['text'], contains('not a request for the overview'));
+    });
+
+    test('the planning instructions cover no deadline, and what you know', () {
+      final prompt = PlannerClient.systemPrompt(DateTime(2026, 10, 7));
+      expect(prompt, contains('2-week trial'));
+      expect(prompt, contains('"to practise"'));
+      expect(prompt, contains('Never write out the overview'));
+      expect(PlannerClient.revisedOverviewRequest, contains('remark'));
+    });
+
     test('Update overview asks which deck each one is', () async {
       final course = await newCourse();
       final revised = CourseOverview.fromJson({

@@ -55,8 +55,11 @@ class ProgressReport {
           : d.started
           ? 'started'
           : 'not started';
-      return '- ${deck.id}, ${deck.name}: $learnedHere of $cards learned '
-          '($state)';
+      final practise = d == null || d.toPractise == 0
+          ? ''
+          : ', ${d.toPractise} still marked "to practise"';
+      return '- ${deck.id}, ${deck.name}: $learnedHere of $cards learned'
+          '$practise ($state)';
     }
 
     final pace = [
@@ -93,6 +96,20 @@ class ProgressReport {
       ..writeln()
       ..writeln('The course\'s current brief:')
       ..writeln(brief)
+      ..writeln()
+      // Said here (not only when Update overview is pressed) so Claude knows
+      // in the chat what it can change. The report is written afresh for
+      // each edit, so this reaches courses started before it existed.
+      ..writeln(
+        'What you can change when I press "Update overview": the decks '
+        '(keep them, rewrite the words I haven\'t learned yet, drop ones I '
+        'haven\'t started, add new ones); which of a deck\'s words I haven\'t '
+        'learned yet are marked "to practise" rather than "to learn" (more or '
+        'fewer: you re-choose them, and the words stay); the pace, the end '
+        'date, the description and the brief. Words I\'ve learned stay as '
+        'they are. So if I ask for any of these, say you\'ll do it in the '
+        'revised overview.',
+      )
       ..writeln()
       ..write(
         'I\'d like to change my course. Ask me what\'s changed, then I\'ll '

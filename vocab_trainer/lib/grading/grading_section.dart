@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../ui/settings_screen.dart';
 import 'grading_settings.dart';
 import 'microphone.dart';
+import 'pronunciation_grader.dart' show maxListening;
 
 class GradingSection extends StatelessWidget {
   const GradingSection({
@@ -52,7 +53,8 @@ class GradingSection extends StatelessWidget {
           child: Text(
             '1. Listening. During your turn, the app records you through '
             'the phone\'s microphone. It only listens then, never for more '
-            'than 15 seconds, and doesn\'t keep the recordings.\n\n'
+            'than ${maxListening(settings.silenceMs).inSeconds} seconds, and '
+            'doesn\'t keep the recordings.\n\n'
             '2. Knowing you\'ve finished. Either when you\'ve been quiet '
             'for a moment (the "Silence before grading" setting, now '
             '$silence s), or when you press Done speaking: you choose which '
@@ -139,8 +141,8 @@ class GradingSection extends StatelessWidget {
               valueLabel: '${settings.silenceMs / 1000} s',
               value: settings.silenceMs,
               min: 500,
-              max: 3000,
-              step: 250,
+              max: 10000,
+              step: 500,
               enabled: grading && bySilence,
               onChanged: settings.setSilenceMs,
             ),

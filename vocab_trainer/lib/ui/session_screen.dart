@@ -312,6 +312,22 @@ class _SessionScreenState extends State<SessionScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(_progress(c), style: theme.textTheme.labelLarge),
+          // A word you've probably met before: right first time, and it's
+          // learned (no repeats this session).
+          if (card.isNew && card.mark == CardMark.practise)
+            Row(
+              children: [
+                Icon(Icons.replay, size: 16, color: theme.colorScheme.primary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'To practise: get it right and it\'s learned',
+                    style: theme.textTheme.labelMedium
+                        ?.copyWith(color: theme.colorScheme.primary),
+                  ),
+                ),
+              ],
+            ),
           const SizedBox(height: 16),
           Text(
             _phaseLabel(phase, c.countdownRemaining),
