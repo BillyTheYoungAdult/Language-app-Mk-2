@@ -1,5 +1,5 @@
-// Tests the database upgrade from version 1 (step 2) to version 2 (step 5):
-// the same thing that happens on your phone the first time step 5 opens the
+// Tests the database upgrade from version 1 (step 2) to the latest: the same
+// thing that happens on your phone the first time a new version opens an old
 // database.
 
 import 'dart:io';
@@ -23,8 +23,8 @@ void main() {
 
   tearDown(() => temp.delete(recursive: true));
 
-  test('version 1 → 3 adds scheduling (rebuilt from the reviews) and Review '
-      'inclusion',
+  test('version 1 → 4 adds scheduling (rebuilt from the reviews), Review '
+      'inclusion, and courses',
       () async {
     // Build an old, version-1 database with two cards; one has two reviews.
     final old = await databaseFactoryFfi.openDatabase(path,
@@ -72,7 +72,15 @@ void main() {
     expect(cards[untouched]!.isNew, isTrue);
     expect(await store.getSetting('anything'), isNull); // Table exists.
     // Version 3: existing decks start included in Review.
-    expect((await store.decks()).single.inReviewAll, isTrue);
+    final deck = (await store.decks()).single;
+    expect(deck.inReviewAll, isTrue);
+    // Version 4: courses (none yet); the deck in none, with all its audio;
+    // no card marked.
+    expect(await db.query('courses'), isEmpty);
+    expect(deck.courseId, isNull);
+    expect(deck.withoutAudio, 0);
+    expect(deck.audioQueued, isFalse);
+    expect(cards.values.every((c) => c.mark == null), isTrue);
     expect(await db.getVersion(), schemaVersion);
     await db.close();
   });

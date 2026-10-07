@@ -1,6 +1,7 @@
 // The course planner's requests to Claude: a chat turn, and "Create
-// overview". Both send the whole conversation so far (Claude remembers
-// nothing between requests), exactly as it was, plus the new turn.
+// overview" (or, when editing a course, "Update overview"). Both send the
+// whole conversation so far (Claude remembers nothing between requests),
+// exactly as it was, plus the new turn.
 //
 //   system    the planning instructions, frozen for the course
 //   messages  every turn so far, Claude's replies exactly as received
@@ -8,7 +9,12 @@
 //   +         for the overview only: a schema the reply must match
 //
 // The conversation is cached on Anthropic's side for 5 minutes after each
-// request, so each turn pays full price only for what's new.
+// request, so each turn pays full price only for what's new. (Coming back
+// days later to edit a course, the first message pays full price for the
+// whole chat once; it's saved on the phone, so nothing is lost.)
+//
+// Two of your turns in a row (the app's progress report, then your
+// message) are sent as one turn: the Messages API wants turns to alternate.
 
 import '../ai_keys.dart';
 import '../claude_api.dart';
@@ -39,18 +45,26 @@ How to talk:
 - Don't write the course plan in the chat. When you have enough, say so and invite them to press "Create overview" when they're ready. Only they can press it; you can't create the overview yourself.
 - Reply in the language they write to you in.
 
-Today's date: ${today.year}-${_two(today.month)}-${_two(today.day)}.''';
+Today's date: ${dateText(today)}.''';
+
+  static String dateText(DateTime day) =>
+      '${day.year}-${_two(day.month)}-${_two(day.day)}';
 
   static String _two(int n) => '$n'.padLeft(2, '0');
+
+  /// What the overview's fields should hold, shared by both requests.
+  static const _fieldRules = '''
+- title: short, e.g. "Barcelona in 3 weeks".
+- language_code: BCP-47 with a region, e.g. es-ES; language_name: e.g. "Spanish (Spain)".
+- Write everything to me, as "you" (e.g. "You're heading to Barcelona..."), never "the learner", "the user" or "they".
+- description: for me to read, 2 to 4 friendly sentences: what the course is for and what it covers. No word lists, no instructions.
+- brief: for whoever writes each deck (another Claude), 100 to 200 words: who I am, my goal and level, the variety of the language, formal or informal speech, what to emphasise and avoid, and any specific words or phrases I asked for. I don't see this one.
+- timeframe and pace in plain words; new_words_per_week from my pace; total_words: roughly what that pace allows in the timeframe (a guide, not a limit); end_date: the date I want to have finished by, as YYYY-MM-DD (work it out from today's date and my timeframe), or "" if I gave none.''';
 
   /// What "Create overview" asks for (appended as your turn).
   static const overviewRequest = '''
 Please write the course overview now, from everything we've discussed.
-- title: short, e.g. "Barcelona in 3 weeks".
-- language_code: BCP-47 with a region, e.g. es-ES; language_name: e.g. "Spanish (Spain)".
-- Write everything to me, as "you" (e.g. "You're heading to Barcelona..."), never "the learner", "the user" or "they".
-- description: 100 to 200 words, for me and for whoever writes each deck: who the course is for, my goal and level, what to emphasise, the variety of the language, and formal or informal speech.
-- timeframe and pace in plain words; new_words_per_week from my pace; total_words: roughly what that pace allows in the timeframe (a guide, not a limit).
+$_fieldRules
 - decks: in learning order, most useful first. Give each its own topic so words don't repeat across decks. target_words: a projected count (together roughly total_words). mix: the balance of single words and short phrases suited to my goal. instructions: a few sentences on what the deck should include and avoid. Teach useful patterns through example phrases (e.g. "me gustaría + noun") without calling them grammar.
 - Leave out words I've said I already know well.''';
 
@@ -59,10 +73,27 @@ Please write the course overview now, from everything we've discussed.
       'Please write a different version of the course overview, following '
       'the same rules.';
 
+  /// "Update overview" while editing a course.
+  static const revisedOverviewRequest = '''
+Please write the revised course overview now, from everything we've discussed since my progress report.
+$_fieldRules
+- total_words: the whole course, words I've already learned included.
+- decks: the whole course in learning order, finished decks included.
+  - existing_deck_id: for a deck already in the course, its id from the progress report; for a new deck, 0.
+  - A finished deck stays as it is: its id, and rewrite false.
+  - rewrite: true to replace the words I haven't learned yet in an existing deck with new ones, written to its (new) instructions and target_words; the words I've learned stay. false to keep it as it is.
+  - Leave out a deck I haven't started to drop it. Started decks can't be dropped.
+  - New decks: existing_deck_id 0, each with its own topic.''';
+
+  /// "Regenerate" while editing a course.
+  static const differentRevisionRequest =
+      'Please write a different version of the revised overview, following '
+      'the same rules.';
+
   /// One chat turn: [history] is every turn so far, ending with your new
   /// message. Returns Claude's reply.
   Future<ClaudeReply> chat({
-    required Course course,
+    required PlannedCourse course,
     required List<PlannerMessage> history,
   }) async => _checked(
     await _api.send(
@@ -73,16 +104,25 @@ Please write the course overview now, from everything we've discussed.
     ),
   );
 
-  /// "Create overview" or "Regenerate": [history] ends with the overview
-  /// request. Returns the reply and the overview read from it. Throws
-  /// [AiException] if Claude declined or the reply isn't an overview.
+  /// "Create overview", "Update overview" or "Regenerate": [history] ends
+  /// with the request. [revision] asks for the editing version (each deck
+  /// says which existing deck it is). Returns the reply and the overview
+  /// read from it. Throws [AiException] if Claude declined or the reply
+  /// isn't an overview.
   Future<(ClaudeReply, CourseOverview)> overview({
-    required Course course,
+    required PlannedCourse course,
     required List<PlannerMessage> history,
+    bool revision = false,
   }) async {
     final reply = _checked(
       await _api.send(
-        _body(course, history, format: CourseOverview.schema),
+        _body(
+          course,
+          history,
+          format: revision
+              ? CourseOverview.revisionSchema
+              : CourseOverview.schema,
+        ),
         betas: _betas,
         doing: 'write the overview',
         timeout: const Duration(minutes: 5),
@@ -92,7 +132,7 @@ Please write the course overview now, from everything we've discussed.
       return (reply, CourseOverview.decode(reply.text));
     } on Object {
       throw AiException(
-        'Claude\'s overview couldn\'t be read. Try Create overview again.',
+        'Claude\'s overview couldn\'t be read. Try again.',
       );
     }
   }
@@ -116,8 +156,37 @@ Please write the course overview now, from everything we've discussed.
     'thinking-binding-controls-2026-08-01',
   ];
 
+  /// The conversation as the Messages API wants it: one entry per turn,
+  /// with two of yours in a row (the progress report, then your message)
+  /// joined into one. A turn on its own is sent exactly as saved, so a chat
+  /// from before progress reports existed is sent just as it always was.
+  static List<Map<String, Object>> apiMessages(List<PlannerMessage> history) {
+    final turns = <(String, List<PlannerMessage>)>[];
+    for (final m in history) {
+      if (turns.isNotEmpty && turns.last.$1 == m.role && m.role == 'user') {
+        turns.last.$2.add(m);
+      } else {
+        turns.add((m.role, [m]));
+      }
+    }
+    List<Object> blocks(Object content) => content is String
+        ? [
+            {'type': 'text', 'text': content},
+          ]
+        : [...content as List];
+    return [
+      for (final (role, messages) in turns)
+        {
+          'role': role,
+          'content': messages.length == 1
+              ? messages.single.content
+              : [for (final m in messages) ...blocks(m.content)],
+        },
+    ];
+  }
+
   static Map<String, Object?> _body(
-    Course course,
+    PlannedCourse course,
     List<PlannerMessage> history, {
     Map<String, Object?>? format,
   }) {
@@ -127,7 +196,7 @@ Please write the course overview now, from everything we've discussed.
       // Room for thinking as well as the reply.
       'max_tokens': 16000,
       'system': course.systemPrompt,
-      'messages': [for (final m in history) m.toApi()],
+      'messages': apiMessages(history),
       'thinking': {
         'type': 'adaptive',
         // If an earlier turn's hidden thinking can't be used (e.g. it came

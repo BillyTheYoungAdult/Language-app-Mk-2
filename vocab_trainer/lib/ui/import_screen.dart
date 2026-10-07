@@ -1,5 +1,6 @@
 // Import a deck: choose a folder, name the deck, give its language, import,
-// then see a summary of what was imported and what was skipped.
+// then see a summary of what was imported and what was skipped. "Done" closes
+// the screen with the new deck's id (Make a course adds it to the course).
 
 import 'package:flutter/material.dart';
 
@@ -17,12 +18,16 @@ class ImportScreen extends StatefulWidget {
     super.key,
     required this.library,
     required this.settings,
+    this.languageCode,
   });
 
   final DeckLibrary library;
 
   /// Where languages added with "Custom…" are remembered.
   final Settings settings;
+
+  /// The language, if it's already decided (importing into a course).
+  final String? languageCode;
 
   @override
   State<ImportScreen> createState() => _ImportScreenState();
@@ -40,6 +45,7 @@ class _ImportScreenState extends State<ImportScreen> {
   ImportResult? _result;
 
   String? get _languageCode =>
+      widget.languageCode ??
       languageCodeFromText(_language.text, widget.settings);
 
   bool get _canImport =>
@@ -76,7 +82,7 @@ class _ImportScreenState extends State<ImportScreen> {
       if (_name.text.trim().isEmpty) _name.text = folder.name;
       // Guess the language from the folder's name ("French basics" →
       // French), unless one's already been chosen.
-      if (_language.text.trim().isEmpty) {
+      if (_language.text.trim().isEmpty && widget.languageCode == null) {
         final guess = suggestLanguage(
           folder.name,
           customLanguageOptions(widget.settings),
@@ -181,17 +187,22 @@ class _ImportScreenState extends State<ImportScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const Text(
-          'Choose a folder holding the audio files and one .csv manifest '
-          'with the columns prompt_file, answer_file, prompt_text, '
-          'answer_text. The text columns can be blank.',
-        ),
-        const SizedBox(height: 12),
         OutlinedButton.icon(
           onPressed: _busy ? null : _chooseFolder,
           icon: const Icon(Icons.folder_open),
           label: Text(_folder == null ? 'Choose folder' : _folder!.name),
         ),
+        if (_folder == null) ...[
+          const SizedBox(height: 8),
+          Text(
+            'A folder holding the audio files and one .csv list with the '
+            'columns prompt_file, answer_file, prompt_text, answer_text. The '
+            'text columns can be blank.\n\n'
+            'No audio? A .csv with just prompt_text and answer_text works '
+            'too: the app makes the audio (Generate on the deck).',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
         const SizedBox(height: 12),
         TextField(
           controller: _name,
@@ -199,8 +210,10 @@ class _ImportScreenState extends State<ImportScreen> {
           // Redraw so the Import button enables/disables as you type.
           onChanged: (_) => setState(() {}),
         ),
-        const SizedBox(height: 12),
-        LanguagePicker(controller: _language, settings: widget.settings),
+        if (widget.languageCode == null) ...[
+          const SizedBox(height: 12),
+          LanguagePicker(controller: _language, settings: widget.settings),
+        ],
         const SizedBox(height: 16),
         FilledButton(
           onPressed: _canImport ? _import : null,
@@ -241,7 +254,7 @@ class _ImportScreenState extends State<ImportScreen> {
         ],
         const SizedBox(height: 16),
         FilledButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => Navigator.of(context).pop(result.deckId),
           child: const Text('Done'),
         ),
       ],

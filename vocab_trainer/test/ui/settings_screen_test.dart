@@ -1,7 +1,8 @@
-// Checks the whole Settings screen, AI section included, can be scrolled to
-// the bottom on a small phone with large text (the Jelly Star's screen)
-// without a layout error. It once went blank there: the "Your language"
-// dropdown, squeezed in at the end of its row, was wider than the screen.
+// Checks the whole Settings screen, grading section included, can be
+// scrolled to the bottom on a small phone with large text (the Jelly Star's
+// screen) without a layout error. It once went blank there: the "Your
+// language" dropdown, squeezed in at the end of its row, was wider than the
+// screen.
 
 import 'dart:io';
 import 'dart:typed_data';
@@ -11,12 +12,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:vocab_trainer/add_ons/add_on.dart';
-import 'package:vocab_trainer/ai/ai_settings.dart';
-import 'package:vocab_trainer/ai/ai_settings_section.dart';
-import 'package:vocab_trainer/ai/microphone.dart';
 import 'package:vocab_trainer/data/card_store.dart';
 import 'package:vocab_trainer/data/database.dart';
 import 'package:vocab_trainer/data/settings.dart';
+import 'package:vocab_trainer/grading/grading_section.dart';
+import 'package:vocab_trainer/grading/grading_settings.dart';
+import 'package:vocab_trainer/grading/microphone.dart';
+import 'package:vocab_trainer/support/notifications.dart';
 import 'package:vocab_trainer/ui/settings_screen.dart';
 
 class _Mic implements Microphone {
@@ -39,15 +41,15 @@ class _Mic implements Microphone {
   Future<void> sessionEnded() async {}
 }
 
-/// Just the AI app's Settings section.
-class _AiSection extends AddOn {
-  _AiSection(this.settings);
+/// Just the grading Settings section.
+class _GradingSection extends AddOn {
+  _GradingSection(this.settings);
 
-  final AiSettings settings;
+  final GradingSettings settings;
 
   @override
   Widget? buildSettings(BuildContext context) =>
-      AiSettingsSection(settings: settings, mic: _Mic());
+      GradingSection(settings: settings, mic: _Mic());
 }
 
 void main() {
@@ -62,7 +64,7 @@ void main() {
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 
-    final (temp, db, settings, aiSettings) =
+    final (temp, db, settings, gradingSettings) =
         await tester.runAsync(() async {
               final temp = await Directory.systemTemp.createTemp('settings');
               final db = await openAppDatabase(
@@ -74,23 +76,28 @@ void main() {
                 temp,
                 db,
                 await Settings.load(store),
-                await AiSettings.load(store),
+                await GradingSettings.load(store),
               );
             })
-            as (Directory, Database, Settings, AiSettings);
+            as (Directory, Database, Settings, GradingSettings);
 
     await tester.pumpWidget(
       MaterialApp(
         home: SettingsScreen(
           settings: settings,
           buildButtons: (_) => const SizedBox(),
-          addOns: [_AiSection(aiSettings)],
+          addOns: [_GradingSection(gradingSettings)],
+          notifications: const AllowedNotifications(),
         ),
       ),
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
+    // The Audio section's language list passes on the way down.
+    await tester.scrollUntilVisible(find.text('Your language'), 200);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
     await tester.scrollUntilVisible(find.text('Pass mark'), 200);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);

@@ -1,27 +1,21 @@
-// The API keys, built into the AI app from ai_keys.json (git-ignored) by
-// --dart-define-from-file (see "Commands" in CLAUDE.md). They're fixed when
-// the app is built: after editing ai_keys.json, stop the app and start it
-// again; hot reload won't pick them up.
+// The Claude key, built into the AI app from ai_keys.json (git-ignored) by
+// --dart-define-from-file (see "Commands" in CLAUDE.md). It's fixed when the
+// app is built: after editing ai_keys.json, stop the app and start it again;
+// hot reload won't pick it up. (The Azure key, which both apps use, is in
+// lib/speech/speech_keys.dart.)
 //
-// They end up inside the app, so anyone determined could dig them out of a
-// copy. Keep the spending caps on (NOTES.md, "AI: accounts and keys"), and
-// move the keys behind a server before any public release.
+// It ends up inside the app, so anyone determined could dig it out of a copy.
+// Keep the spending cap on (NOTES.md, "AI: accounts and keys"), and move the
+// keys behind a server before any public release.
+
+import '../support/service_exception.dart';
+
+export '../speech/speech_keys.dart';
 
 /// For Claude, which writes the word lists. From console.anthropic.com.
 const anthropicApiKey = String.fromEnvironment('ANTHROPIC_API_KEY');
 
-/// For Azure AI Speech: text-to-speech and pronunciation grading.
-const azureSpeechKey = String.fromEnvironment('AZURE_SPEECH_KEY');
-
-/// The Azure Speech resource's region, e.g. `uksouth`.
-const azureSpeechRegion = String.fromEnvironment('AZURE_SPEECH_REGION');
-
 /// A problem talking to an AI service, with a message meant for the user.
-class AiException implements Exception {
-  AiException(this.message);
-
-  final String message;
-
-  @override
-  String toString() => message;
-}
+/// The same thing as the core app's [ServiceException], under the name the
+/// AI code has always used.
+typedef AiException = ServiceException;

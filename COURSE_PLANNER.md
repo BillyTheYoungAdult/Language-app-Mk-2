@@ -1,6 +1,6 @@
 # Course planner (AI app only)
 
-The agreed design for planning whole courses with Claude, from a goal down to decks. Talked through on 2026-10-05/06; `CLAUDE.md` points here. Like `CLAUDE.md`: if something here needs to change, talk it through first, then update this file. All of it lives in `lib/ai/` (the AI add-on); the plain app never sees it.
+The agreed design for planning whole courses with Claude, from a goal down to decks. Talked through on 2026-10-05/06; `CLAUDE.md` points here. Like `CLAUDE.md`: if something here needs to change, talk it through first, then update this file. The planner lives in `lib/ai/` (the AI add-on); the plain app never sees it. Since stage 3b, **courses themselves are in the core app** (both apps have them: made by hand, imported, or planned here), and so are making audio, progress, marks and pronunciation grading. See CLAUDE.md, "Courses".
 
 ## The idea
 
@@ -12,41 +12,52 @@ Three levels, each checked by the user before the next runs:
 
 ## Screens
 
-- **Navigation bar** at the bottom: Home, Course planner, later Grammar. The AI add-on adds the planner tab; the plain app (only Home) shows no bar.
+- **Navigation bar** at the bottom: Home, Course planner, later Grammar. The bar appears once there's a tab besides Home (Flutter's bar needs two), so the plain app gets it with Grammar.
 - **Planner tab** looks like an AI chat. The user's first message should give the goal, timeframe and pace (the screen suggests this); Claude asks for whichever is missing, and for the user's experience if they aren't a beginner. A free-flowing chat, no fixed number of questions.
+- **The title is a list** of the courses in the planner (being planned, accepted but not on Home yet, or being edited), plus New course. **⋮**: New course, Edit title, Claude's brief (once accepted), Stop editing (while editing), Delete course.
 - **"Create overview" button**: only the user can press it. Claude may suggest pressing it when it thinks it has enough, but can't trigger it (models tend to jump the gun). No essentials checklist (decided against: clutter, and "goal"/"experience" are too fuzzy to tick off).
-- **Overview**: once created, the screen splits; the chat drops into a collapsible bottom sheet (chevron to hide/show; collapsed to one line on small phones) and the overview fills the top: title, the course description, pace, and the decks (topic, projected word count, instructions), with an **estimate of cost and time**, broken down per deck if the course is big. Choices: **Keep chatting**, **Regenerate**, **Accept**.
-- **Course decks** (after Accept): the overview also drops into the sheet; the decks are listed like the Home screen, first to learn at the top. Each deck: **Generate**, change its word count, edit its instructions, and once made, tap it to see the words. **Generate all** (asks "are you sure?" with the estimated time and cost; turns into **Stop generating** while running). Then **Add to Home screen**, and **Change plan** / **Regenerate**.
-- **Home screen**: a course is one tile ("Barcelona · 4 of 8 decks · on track", colour-coded green/amber/red); tapping it opens the course, with its description as an expandable bubble at the top and its decks below. Decks not in a course stay as they are.
+- **Overview**: once created, the chat drops into a collapsible panel and the overview fills the screen: title, language, timeframe, pace, end date, **About this course** and **Claude's brief** (each with ⓘ and ✎), the decks, and an **estimate of cost and time**. Choices: **Keep chatting**, **Regenerate**, **Accept**.
+  - **About this course** (the description) is for you: 2–4 friendly sentences, shown on the course's screen, never sent to Claude. Editable any time (on Home: ⋮ → Edit description).
+  - **Claude's brief** is for Claude: the detail that steers every deck (level, variety, formality, what to include or avoid, specific words). Sent to Anthropic with each deck's request. Editable until Accept; after that, Edit course is how it changes (Claude rewrites it with the plan).
+- **After Accept** (still in the planner): the course as Home will show it (the core course view): Claude's writing progress, what it cost, each deck (tap to check its words, mark them, delete any), Generate / Generate all, and **Add to Home screen**, which moves the course to Home and out of the planner.
+- **On Home**: the course is one tile, coloured by progress; its screen has Learn (the next words in course order), Review, Generate all, its decks, and ⋮ Edit title / Edit description / **Edit course** / Claude's brief / Pace and decks / Progress / Delete.
 
 ## Words first, audio as you go
 
-- Accepting a plan has Claude write the **text** of every deck straight away (seconds and pennies), so the whole course can be reviewed and edited.
-- **Audio** (Azure, ~20 clips a minute on the free tier) is made per deck when needed: **Generate** on a deck, or **Generate all** in the background.
+- Accepting a plan creates the real course (not on Home yet) with an empty deck for each planned deck, and Claude writes every deck's words straight away, as **text-only cards** (seconds and pennies), so the whole course can be reviewed and edited.
+- **Audio** (Azure, ~20 clips a minute on the free tier, which is plenty: no need to conserve it) is made per deck: **Generate**, **Generate all**, or **keep the next deck ready** (a setting, on by default: the deck you're on and the next one get their audio in the background). Each card is saved as it's made; Stop keeps what's done.
 
 ## What you already know
 
-- Claude, writing each deck, marks the words it guesses you know (from what you told it in the chat). It's a rough guess; your review calibrates it.
-- Each word on the course's deck screens has three choices:
-  - **I know this**: removed from the course and not drilled at all (for now); remembered as known, so later decks don't include it.
-  - **Practise this**: kept, recorded as a first review graded Hard, so it comes back soon.
-  - **Don't know**: kept as a new card.
+- Claude, writing each deck, guesses which words you know (from the brief). The guesses come pre-ticked on the cards: known → **I know this**, rusty → **Practise this**, new → **Don't know**.
+- Each card's ⋮ menu (on any deck screen):
+  - **I know this**: never drilled, greyed out, and counts as learned (generous on purpose: someone who knows lots can edit and regenerate the course).
+  - **Practise this**: its first answer is recorded as Hard (once it has audio), so it skips the learning steps and comes back in a day or two.
+  - **Don't know**: an ordinary new card.
+  - Once a card has been answered in a session, only I know this ↔ Drill it again.
 - Concern for later: an experienced user marking hundreds of words "Practise" gets a wave of reviews in a few weeks; adaptive spreading can come later.
-- The guess can be re-run (periodically or on request) as the app learns what you know.
 - Later idea (not planned): use anonymised chat data to improve the questions, if the law allows (consent, privacy notice).
 
 ## Duplicates
 
 - No word should appear twice, across the course or anything already learned in the app.
 - The plan gives each deck its own topic (prevents most overlap).
-- Each deck request lists the words you already have in that language, so Claude avoids them (cheap; cached across decks).
+- Each deck request lists the words you already have in that language outside the course (cached across decks), and the words already in the course.
 - A plain script (no AI) checks every new word against what exists (ignoring capitals, punctuation and the language's own leading articles, so "La cuenta." matches "cuenta"; accents still count) and **leaves duplicates out** altogether: decks are written first to last, so the later deck loses the repeat. The deck shows how many were left out.
 
 ## Pace and progress
 
-- **Pace comes first**: "10 words a day" or "15 words, 3 times a week" × the timeframe sets the word budget the plan is designed to (counts are guides, not limits: over or under is fine). The app also predicts the review workload that pace creates.
-- **Progress**: a graph of words learned over time with actual, projected and target lines; the Home tile's colour shows on-track status.
-- **Off track** (behind or ahead for a while): offer to stretch the deadline, trim lower-priority decks, raise the pace, or have Claude rewrite the plan.
+- **Pace comes first**: "10 words a day" or "15 words, 3 times a week" × the timeframe sets the word budget the plan is designed to (counts are guides, not limits). The overview's weekly pace ÷ 7 becomes the course's daily goal, and its end date the course's.
+- **Colours**: purple finished; blue more than 10 words ahead; green at today's goal (up to 10 ahead); amber below today's goal; red more than 3 days' worth behind. Learned = answered at least once, or marked known.
+- **Progress graph** (⋮ → Progress): words learned so far, the goal line, and where your actual pace is heading.
+- **Off track** (red, after the first week): a pop-up suggests **Edit course** (or changing the pace or end date); "Not now" waits 3 days.
+
+## Edit course (re-planning with your progress)
+
+- **Edit course** (course ⋮ on Home, or offered when off track) brings the course back to the planner (it stays on Home, so you can keep learning) and adds the app's **progress report** to the chat: today's date, the planned and actual pace, words learned (and how many known), days left, answer accuracy over 14 days, each deck's id and state (finished / started / not started), and the current brief. It's sent with your next message, as one turn; the chat shows it as a card.
+- The chat **continues the same conversation**, saved on the phone. After days away, the first message pays full price for the whole chat once (a few cents with Opus); it's cached again after that.
+- **Update overview** asks for the revised plan with a schema in which each deck says which existing deck it is (`existing_deck_id`, 0 = new) and whether to **rewrite** it. Rules: finished decks stay as they are; a started deck can have its unlearned words replaced (learned words stay); unstarted decks can be kept, rewritten or dropped (left out); new decks can be added. The revised plan shows each deck as Kept as it is / Rewritten / Kept with new words / New deck, and lists dropped decks.
+- **Accept changes**: decks renamed, moved, rewritten (in the background), added or dropped (a started deck Claude left out stays, at the end); the new description, pace and end date, with progress counted afresh from today; the course leaves the planner again. **Stop editing** (⋮) abandons it (an unsent progress report is taken back out).
 
 ## Effort levels (chosen when planning; Balanced by default)
 
@@ -61,16 +72,19 @@ Haiku stays out of anything that writes language content.
 
 ## Data
 
-- **courses**: title, language, the course description (markdown: shown as the bubble, and sent to Claude as context for every deck), goal, timeframe, pace, effort level, status (planning, accepted, active), created_at.
-- **course_messages**: the chat, append-only, each turn's content stored exactly as sent or received (Claude's hidden thinking blocks included: current models reject a history whose earlier turns have changed).
-- **course_decks**: course, position, title, topic, target words, instructions (editable), status (planned, words ready, generating, ready), and the real deck once made.
-- The add-on creates and upgrades its own tables, so the plain app's database has none of them.
+- **Core** (both apps; see CLAUDE.md, "Data model"): `courses`; `decks.course_id` and `course_position`; text-only cards (empty audio paths); card marks.
+- **The planner's own tables** (the plain app's database never has them):
+  - **ai_courses**: status (planning, accepted, replanning), effort level, the frozen system prompt, the overview in use (with the brief), the draft while editing, your title before Accept, and the core course it became.
+  - **ai_course_messages**: the chat, append-only, each turn's content stored exactly as sent or received (Claude's hidden thinking blocks included: current models reject a history whose earlier turns have changed). Kinds: chat, overview request, overview, progress report.
+  - **ai_course_decks**: per planned deck: the real deck it is, title, topic, target words, mix, instructions (editable), writing status (planned, writing, written, failed), error, cost, duplicates left out.
+  - Planner schema version 4 moved every accepted course into the core (its decks attached in order; words not yet voiced became text-only cards with marks from Claude's guesses) and dropped the old word table.
 
 ## How the requests flow
 
-- **Chat turn**: a fixed system prompt (frozen for the conversation) + every turn so far + the new message → Claude's reply, stored verbatim. The whole conversation is cached, so each turn only pays full price for the new part.
-- **Create overview**: the same conversation + "write the course overview now", with a guaranteed format (structured outputs) → the overview as data. Keep chatting just continues; Regenerate appends "write a different version".
-- **Deck words** (stage 2): deck-writing rules + the course description + this deck's instructions + the words you already have → word pairs with Claude's known/unknown guesses.
+- **Chat turn**: a fixed system prompt (frozen for the conversation) + every turn so far (two of yours in a row, i.e. progress report + message, joined into one) + the new message → Claude's reply, stored verbatim.
+- **Create overview**: the same conversation + "write the course overview now" (description for you, brief for the deck writer, end date as YYYY-MM-DD), with a guaranteed format → the overview as data. Regenerate appends "write a different version".
+- **Update overview** (editing): the same, with the revision rules and schema; saved as a draft until Accept changes.
+- **Deck words**: deck-writing rules + ① the brief and your words outside the course (cached) + ② words already in the course (other decks; this deck's learned words when it's rewritten) + ③ this deck (about N cards: its target, less the words kept) → word pairs with Claude's known/rusty/new guesses.
 - **Estimates**: Claude's cost from expected tokens × the model's prices (recalibrated from real usage later); audio time from clips ÷ 20 a minute.
 
 ## Good questions Claude has asked (for the Thorough level)
@@ -87,12 +101,14 @@ A running list of clever questions Claude (Opus) asked in planning chats. Later,
   - **A language profile table** built once, carefully (a strong model filling it in, a person checking it): has articles Y/N, writing system, formal/informal "you", plural rules, and so on. Prompts are assembled from templates that include only the instructions each language needs. Prevents errors, and keeps prompts short.
   - **Checks after generation**: cheap rule checks on Claude's output (e.g. no articles in an article-less language), with an automatic rewrite or a flag when one fails.
   - **Evals**: a fixed set of test requests (e.g. one deck per language), run against every prompt change and scored automatically (rules, or a model as judge), so a fix for one language can't quietly break another.
+- **Review reminders**: notifications when reviews are due (the notification permission is already asked for).
 
 ## Stages (each runs on the phone)
 
 1. [x] Navigation bar, the planner chat, Create overview, the overview with estimates (Keep chatting / Regenerate / Accept); saved, nothing generated. How it works: NOTES.md, "Course planner, stage 1".
-2. [x] Course decks: every deck's words written on Accept (first to last, carrying on after a restart; Retry on failure); duplicates left out; Edit deck (count, instructions) and Rewrite; tap a deck to see its words and ✕ one. Claude's known/rusty/new guess is saved with each word for stage 4. How it works: NOTES.md, "Course planner, stage 2".
-3. [x] Audio and Home: Generate / Generate all (confirmation with time and allowance, Stop); carries on with the screen off (a "Making your course's audio" notification) and after a restart; a deck with audio is a real deck and its words lock in the planner; Add to Home screen puts the course on Home as one tile (decks appear as they're made). How it works: NOTES.md, "Course planner, stage 3".
-4. Know / Practise / Don't know, with Claude's pre-ticked guesses.
-5. On track: progress graph, colour-coded status, drift detection and re-plan offers.
+2. [x] Course decks: every deck's words written on Accept (first to last, carrying on after a restart; Retry on failure); duplicates left out; Edit deck (count, instructions) and Rewrite; Claude's known/rusty/new guess saved with each word. NOTES.md, "Course planner, stage 2".
+3. [x] Audio and Home: Generate / Generate all (confirmation with time and allowance, Stop); carries on with the screen off and after a restart; Add to Home screen. NOTES.md, "Course planner, stage 3".
+3b. [x] Courses move into the core (both apps: make, import, plan); the planner's course list, Edit title, description vs brief; Add to Home moves the course; the course screen (Learn in course order, Generate all, ⋮); notifications permission; pronunciation grading in both apps. NOTES.md, "Courses in both apps".
+4. [x] Know / Practise / Don't know, with Claude's guesses pre-ticked; known cards greyed out and counted as learned.
+5. [x] On track: colours, progress graph, off-track pop-up, Edit course with the progress report and revised plans; keep the next deck ready.
 6. Later: frequency lists on a central server (priority lists per topic: a 3-week plan takes the top 20 direction words, a 6-month plan 40–50 or the whole list); Research effort with web search; a grammar track (structured lessons, with vocab growing in complexity alongside; for now grammar only appears as unlabelled phrase patterns like "me gustaría + noun"); difficulty-weighted word counts (false friends count more, cognates less).

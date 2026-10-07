@@ -19,7 +19,9 @@
       "request": "launch",
       "cwd": "${workspaceFolder}/vocab_trainer",
       "program": "lib/main.dart",
-      "toolArgs": ["--flavor", "plain"]
+      // Only the Azure key (reading cards aloud, grading) is built in; the
+      // plain app's code never asks for the Claude key.
+      "toolArgs": ["--flavor", "plain", "--dart-define-from-file=ai_keys.json"]
     }
   ]
 }

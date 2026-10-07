@@ -39,8 +39,9 @@ android {
     }
 
     // Two versions of the app from one codebase (see "Commands" in
-    // CLAUDE.md). Each has its own app ID, so both can be installed at once,
-    // and its own extra code and permissions in src/ai/ or src/plain/.
+    // CLAUDE.md). Each has its own app ID and name, so both can be installed
+    // at once. Their Android code and permissions are the same (src/main/);
+    // only their Dart code differs (the AI app adds Claude).
     flavorDimensions += "features"
     productFlavors {
         create("ai") {

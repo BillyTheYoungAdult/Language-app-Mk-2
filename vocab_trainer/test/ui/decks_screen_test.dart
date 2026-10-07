@@ -1,216 +1,149 @@
-// Checks the decks screen shows a deck added while another screen was open.
-
-import 'dart:io';
+// The home screen: a deck added while another screen was open shows up when
+// you come back; a course is one tile (its decks aren't listed on their
+// own), coloured by how it's going, and opens to its own screen; a course
+// still being planned isn't shown at all.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:path/path.dart' as p;
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:vocab_trainer/add_ons/add_on.dart';
-import 'package:vocab_trainer/data/card_store.dart';
-import 'package:vocab_trainer/data/database.dart';
-import 'package:vocab_trainer/data/deck_library.dart';
-import 'package:vocab_trainer/data/settings.dart';
-import 'package:vocab_trainer/import/audio_check.dart';
-import 'package:vocab_trainer/scheduling/study_queues.dart';
 import 'package:vocab_trainer/ui/decks_screen.dart';
-import 'package:vocab_trainer/ui/workload_warning.dart';
 
-/// This test doesn't import audio, so every file counts as playable.
-class _AllPlayable implements AudioChecker {
-  @override
-  Future<Set<String>> unplayable(List<String> paths) async => {};
-}
+import '../helpers/core_harness.dart';
 
 void main() {
-  setUpAll(sqfliteFfiInit);
+  /// Lets real time pass (for the database) and draws frames, until [done].
+  /// Not pumpAndSettle while loading: the spinner never stops.
+  Future<void> settleUntil(
+    WidgetTester tester,
+    bool Function() done,
+  ) async {
+    var rounds = 0;
+    do {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    } while (!done() && ++rounds < 100);
+    await tester.pumpAndSettle();
+  }
+
+  bool shows(String text) => find.text(text).evaluate().isNotEmpty;
 
   testWidgets('list refreshes after returning from the import screen', (
     tester,
   ) async {
-    // Real files and a real database need real time, so the setup runs
-    // outside the test's fake clock.
-    final (temp, db, settings) =
-        await tester.runAsync(() async {
-              final temp = await Directory.systemTemp.createTemp(
-                'decks_screen_test',
-              );
-              final db = await openAppDatabase(
-                factory: databaseFactoryFfi,
-                path: p.join(temp.path, 'test.db'),
-              );
-              return (temp, db, await Settings.load(CardStore(db)));
-            })
-            as (Directory, Database, Settings);
-    final store = CardStore(db);
-    final library = DeckLibrary(
-      store: store,
-      root: temp,
-      audioChecker: _AllPlayable(),
-    );
+    final h = (await tester.runAsync(() => CoreHarness.open()))!;
+    await tester.pumpWidget(MaterialApp(home: DecksScreen(screens: h.screens)));
+    await settleUntil(tester, () => shows('No decks yet. Tap Add.'));
+    expect(find.text('No decks yet. Tap Add.'), findsOneWidget);
 
-    Future<void> settle() async {
-      for (var i = 0; i < 5; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pumpAndSettle();
-      }
-    }
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: DecksScreen(
-          library: library,
-          queues: StudyQueues(store: store, settings: settings),
-          guard: WorkloadGuard(store: store, settings: settings),
-          settings: settings,
-          buildProbe: (_) => const Text(''),
-          buildSettings: (_) => const Text(''),
-          buildButtons: (_) => const Text(''),
-          buildSession: (_, _) => const Text(''),
-        ),
-      ),
-    );
-    await settle();
-    expect(find.text('No decks yet. Tap Import.'), findsOneWidget);
-
-    await tester.tap(find.text('Import'));
-    await settle();
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    expect(find.text('Make a course'), findsOneWidget);
+    await tester.tap(find.text('Import a deck'));
+    await settleUntil(tester, () => shows('Import deck'));
     expect(find.text('Import deck'), findsOneWidget);
 
     // Stand-in for a finished import: save a deck while the import screen
     // is open, then go back.
     await tester.runAsync(
-      () => library.store.insertDeck(
-        name: 'French basics',
-        languageCode: 'fr-FR',
-        createdAt: DateTime.now(),
-      ),
+      () => h.deck('French basics', ['bonjour'], language: 'fr-FR'),
     );
     await tester.pageBack();
-    await settle();
-
+    await settleUntil(tester, () => shows('French basics'));
     expect(find.text('French basics'), findsOneWidget);
 
-    await tester.runAsync(() async {
-      await db.close();
-      await temp.delete(recursive: true);
-    });
+    await tester.runAsync(h.close);
   });
 
-  testWidgets('a group (course) is one tile; a hidden group isn\'t shown', (
-    tester,
-  ) async {
-    final (temp, db, settings) =
-        await tester.runAsync(() async {
-              final temp = await Directory.systemTemp.createTemp('groups');
-              final db = await openAppDatabase(
-                factory: databaseFactoryFfi,
-                path: p.join(temp.path, 'test.db'),
-              );
-              return (temp, db, await Settings.load(CardStore(db)));
-            })
-            as (Directory, Database, Settings);
-    final store = CardStore(db);
-    final library = DeckLibrary(
-      store: store,
-      root: temp,
-      audioChecker: _AllPlayable(),
-    );
-    Future<int> deck(String name) async => (await tester.runAsync(
-      () => store.insertDeck(
-        name: name,
-        languageCode: 'es-ES',
-        createdAt: DateTime.now(),
-      ),
+  testWidgets('a course is one tile that opens to its screen', (tester) async {
+    // No Azure key: opening a course would otherwise start making the
+    // audio for its decks (keep the next deck ready).
+    final h = (await tester.runAsync(
+      () => CoreHarness.open(withAzure: false),
     ))!;
-    final loose = await deck('My own words');
-    final inCourse = await deck('Eating out');
-    final hidden = await deck('Not added yet');
-    final changes = ValueNotifier(0);
-    var groups = [
-      DeckGroup(
+    final ids = (await tester.runAsync(() async {
+      final loose = await h.deck('My own words', ['hola'], withAudio: true);
+      final first = await h.deck(
+        'Survival basics',
+        ['gracias', 'por favor'],
+        withAudio: true,
+      );
+      final second = await h.deck('Eating out', ['la cuenta']);
+      final planned = await h.deck('Still planning', ['adiós']);
+      await h.courses.create(
         title: 'Barcelona in 3 weeks',
-        subtitle: '1 of 8 decks ready',
         languageCode: 'es-ES',
-        deckIds: [inCourse],
         description: 'You\'re heading to Barcelona.',
-      ),
-      DeckGroup(
+        dailyGoal: 10,
+        deckIds: [first, second],
+        now: DateTime.now(),
+      );
+      // A course the AI app's planner hasn't added to Home yet.
+      await h.courses.create(
         title: 'Hidden course',
-        subtitle: '',
         languageCode: 'es-ES',
-        deckIds: [hidden],
-        visible: false,
-      ),
-    ];
+        onHome: false,
+        deckIds: [planned],
+        now: DateTime.now(),
+      );
+      return [loose, first, second];
+    }))!;
+    expect(ids, hasLength(3));
 
-    /// Lets real time pass (for the database) and draws frames, until
-    /// [done]. Not pumpAndSettle while loading: the spinner never stops.
-    Future<void> settleUntil(bool Function() done) async {
-      var rounds = 0;
-      do {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-      } while (!done() && ++rounds < 100);
-      await tester.pumpAndSettle();
-    }
-
-    bool shows(String text) => find.text(text).evaluate().isNotEmpty;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: DecksScreen(
-          library: library,
-          queues: StudyQueues(store: store, settings: settings),
-          guard: WorkloadGuard(store: store, settings: settings),
-          settings: settings,
-          deckGroups: () async => groups,
-          changes: changes,
-          buildProbe: (_) => const Text(''),
-          buildSettings: (_) => const Text(''),
-          buildButtons: (_) => const Text(''),
-          buildSession: (_, _) => const Text(''),
-        ),
-      ),
-    );
-    await settleUntil(() => shows('My own words'));
-    expect(loose, isNot(inCourse));
-    expect(find.text('My own words'), findsOneWidget);
+    await tester.pumpWidget(MaterialApp(home: DecksScreen(screens: h.screens)));
+    await settleUntil(tester, () => shows('My own words'));
     expect(find.text('Barcelona in 3 weeks'), findsOneWidget);
-    expect(find.text('1 of 8 decks ready'), findsOneWidget);
-    // Grouped decks aren't listed on their own; hidden ones not at all.
-    expect(find.text('Eating out'), findsNothing);
-    expect(find.text('Not added yet'), findsNothing);
+    // Nothing learned yet, with a goal of 10 a day: today's goal to go.
+    expect(
+      find.textContaining('0 of 3 words learned · Today\'s goal to go'),
+      findsOneWidget,
+    );
+    // The course's decks aren't listed on their own; a hidden course's not
+    // at all.
+    expect(find.text('Survival basics'), findsNothing);
+    expect(find.text('Still planning'), findsNothing);
     expect(find.text('Hidden course'), findsNothing);
 
-    // When the add-on says something changed, Home reloads.
-    groups = [
-      DeckGroup(
-        title: 'Barcelona in 3 weeks',
-        subtitle: '2 of 8 decks ready',
-        languageCode: 'es-ES',
-        deckIds: [inCourse, hidden],
-        description: 'You\'re heading to Barcelona.',
-      ),
-    ];
-    changes.value++;
-    await settleUntil(() => shows('2 of 8 decks ready'));
-    expect(find.text('2 of 8 decks ready'), findsOneWidget);
-
-    // Opening the course: its description, then its decks.
+    // Opening it: progress, its description, Learn (only cards with
+    // audio), and its decks in order.
     await tester.tap(find.text('Barcelona in 3 weeks'));
-    await settleUntil(() => shows('Eating out'));
+    await settleUntil(tester, () => shows('Decks'));
     expect(find.text('About this course'), findsOneWidget);
-    expect(find.text('Eating out'), findsOneWidget);
-    expect(find.text('Not added yet'), findsOneWidget);
+    expect(find.text('Learn · 2'), findsOneWidget);
+    expect(find.text('1. Survival basics'), findsOneWidget);
+    expect(find.text('2. Eating out'), findsOneWidget);
+    expect(find.textContaining('1 need audio'), findsOneWidget);
+    expect(find.text('Generate'), findsOneWidget);
 
-    await tester.runAsync(() async {
-      await db.close();
-      await temp.delete(recursive: true);
-    });
+    // The ⋮ menu.
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    for (final item in [
+      'Edit title',
+      'Edit description',
+      'Pace and decks',
+      'Progress',
+      'Delete course',
+    ]) {
+      expect(find.text(item), findsOneWidget);
+    }
+    await tester.tap(find.text('Edit title'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Barcelona');
+    await tester.tap(find.text('Save'));
+    // In the title bar (the closing pop-up's box says it too, at first).
+    final title = find.descendant(
+      of: find.byType(AppBar),
+      matching: find.text('Barcelona'),
+    );
+    await settleUntil(tester, () => title.evaluate().isNotEmpty);
+    expect(title, findsOneWidget);
+
+    // Off the screen before the database closes (it may still be loading).
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 200)),
+    );
+    await tester.runAsync(h.close);
   });
 }

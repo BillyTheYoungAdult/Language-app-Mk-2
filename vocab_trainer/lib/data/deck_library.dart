@@ -3,6 +3,7 @@
 // out of step.
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
@@ -102,7 +103,8 @@ class DeckLibrary {
       // Several cards may share one audio file; copy it only once. Keys are
       // lower-case names (Android's shared storage ignores case).
       final copied = <String, String>{};
-      Future<String> copyIn(SourceFile file) async {
+      Future<String> copyIn(SourceFile? file) async {
+        if (file == null) return ''; // A text-only card: no audio yet.
         final key = file.name.toLowerCase();
         final existing = copied[key];
         if (existing != null) return existing;
@@ -122,8 +124,8 @@ class DeckLibrary {
             answerText: card.answerText,
           ));
         } on Exception catch (e) {
-          problems.add('Couldn\'t copy ${card.promptAudio.name} or '
-              '${card.answerAudio.name}: $e');
+          problems.add('Couldn\'t copy ${card.promptAudio?.name} or '
+              '${card.answerAudio?.name}: $e');
         }
       }
 
@@ -151,6 +153,58 @@ class DeckLibrary {
   void _finished(Directory staging) =>
       _inProgress.remove(p.basename(staging.path));
 
+  /// Saves a deck of text-only cards (their audio is made later, by
+  /// Generate) and returns its id. Used by the AI app's planner and Create
+  /// with AI.
+  Future<int> createTextDeck({
+    required String name,
+    required String languageCode,
+    required CardOrigin origin,
+    required List<NewCardRow> cards,
+  }) async {
+    final now = DateTime.now();
+    final deckId = await store.insertDeck(
+        name: name, languageCode: languageCode, createdAt: now);
+    await store.insertCards(
+      deckId: deckId,
+      languageCode: languageCode,
+      origin: origin,
+      cards: cards,
+      createdAt: now,
+    );
+    return deckId;
+  }
+
+  /// Saves a card's newly made audio (MP3s) in its deck's folder.
+  Future<void> saveCardAudio(
+    VocabCard card, {
+    required Uint8List prompt,
+    required Uint8List answer,
+  }) async {
+    final dir = await _deckDir(card.deckId).create(recursive: true);
+    final promptName = 'card_${card.id}_prompt.mp3';
+    final answerName = 'card_${card.id}_answer.mp3';
+    await File(p.join(dir.path, promptName)).writeAsBytes(prompt);
+    await File(p.join(dir.path, answerName)).writeAsBytes(answer);
+    await store.setCardAudio(
+      card.id,
+      prompt: 'decks/${card.deckId}/$promptName',
+      answer: 'decks/${card.deckId}/$answerName',
+    );
+  }
+
+  /// Deletes one card, its reviews, and its audio (unless another card in
+  /// the deck shares the file).
+  Future<void> deleteCard(VocabCard card) async {
+    await store.deleteCard(card.id);
+    for (final path in {card.promptAudioPath, card.answerAudioPath}) {
+      if (path.isEmpty) continue;
+      if (await store.cardsUsingAudio(card.deckId, path) > 0) continue;
+      final file = audioFile(path);
+      if (await file.exists()) await file.delete();
+    }
+  }
+
   /// Deletes a deck, its cards, their reviews and its audio files.
   Future<void> deleteDeck(int deckId) async {
     await store.deleteDeck(deckId);
@@ -171,6 +225,7 @@ class _StagedCard {
     this.answerText,
   });
 
+  /// '' for a text-only card.
   final String promptFile;
   final String answerFile;
   final String? promptText;
@@ -212,7 +267,7 @@ class PreparedImport {
     final allProblems = [...problems];
     for (final card in _cards) {
       final unplayable = [card.promptFile, card.answerFile]
-          .where(bad.contains)
+          .where((f) => f.isNotEmpty && bad.contains(f))
           .toSet();
       if (unplayable.isEmpty) {
         usable.add(card);
@@ -253,8 +308,10 @@ class PreparedImport {
         cards: [
           for (final c in usable)
             NewCardRow(
-              promptAudioPath: 'decks/$deckId/${c.promptFile}',
-              answerAudioPath: 'decks/$deckId/${c.answerFile}',
+              promptAudioPath:
+                  c.promptFile.isEmpty ? '' : 'decks/$deckId/${c.promptFile}',
+              answerAudioPath:
+                  c.answerFile.isEmpty ? '' : 'decks/$deckId/${c.answerFile}',
               promptText: c.promptText,
               answerText: c.answerText,
             ),

@@ -37,6 +37,15 @@ class SafFolder implements FolderAccess {
         if (!entry.isDir) _SafFile(entry),
     ];
   }
+
+  @override
+  Future<List<FolderAccess>> listFolders() async {
+    final entries = await SafUtil().list(_dir.uri);
+    return [
+      for (final entry in entries)
+        if (entry.isDir) SafFolder._(entry),
+    ];
+  }
 }
 
 class _SafFile implements SourceFile {

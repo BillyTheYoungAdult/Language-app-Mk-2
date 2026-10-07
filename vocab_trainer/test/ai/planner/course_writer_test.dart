@@ -1,45 +1,53 @@
-// Tests stage 2 of the course planner: the duplicate check, the request
-// that writes a deck (against a fake Claude), and writing a whole course.
+// Tests writing a course's words: the duplicate check, the request that
+// writes a deck (against a fake Claude), and writing a whole course into its
+// real decks as text-only cards, with Claude's guesses as marks.
 
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fsrs/fsrs.dart' show Rating;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:path/path.dart' as p;
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:vocab_trainer/ai/ai_settings.dart';
 import 'package:vocab_trainer/ai/claude_api.dart';
 import 'package:vocab_trainer/ai/planner/course_writer.dart';
 import 'package:vocab_trainer/ai/planner/deck_writer.dart';
 import 'package:vocab_trainer/ai/planner/duplicates.dart';
 import 'package:vocab_trainer/ai/planner/effort.dart';
+import 'package:vocab_trainer/ai/planner/plan_actions.dart';
 import 'package:vocab_trainer/ai/planner/planner_client.dart';
 import 'package:vocab_trainer/ai/planner/planner_store.dart';
-import 'package:vocab_trainer/data/card_store.dart';
-import 'package:vocab_trainer/data/database.dart';
-import 'package:vocab_trainer/data/deck_library.dart';
 import 'package:vocab_trainer/data/models.dart';
-import 'package:vocab_trainer/import/audio_check.dart';
+import 'package:vocab_trainer/scheduling/card_scheduler.dart';
 
+import '../../helpers/core_harness.dart';
 import 'planner_test.dart' show overview, reply;
 
-class _AllPlayable implements AudioChecker {
-  @override
-  Future<Set<String>> unplayable(List<String> paths) async => {};
-}
-
 /// Claude's reply for a deck: these answers, each with an English prompt.
-http.Response deckReply(List<String> answers) => reply(
+/// [guesses] gives some a guess other than "new".
+http.Response deckReply(
+  List<String> answers, {
+  Map<String, String> guesses = const {},
+}) => reply(
   jsonEncode({
     'words': [
       for (final a in answers)
-        {'prompt': 'en: $a', 'answer': a, 'kind': 'word', 'guess': 'new'},
+        {
+          'prompt': 'en: $a',
+          'answer': a,
+          'kind': 'word',
+          'guess': guesses[a] ?? 'new',
+        },
     ],
   }),
   model: 'claude-sonnet-5-5',
 );
+
+/// Waits for the writer to finish (Accept starts it in the background).
+Future<void> idle(CourseWriter writer) async {
+  while (writer.running) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
 
 void main() {
   group('duplicates', () {
@@ -71,123 +79,104 @@ void main() {
     });
   });
 
-  late Directory temp;
-  late Database db;
+  late CoreHarness h;
   late PlannerStore store;
-  late DeckLibrary library;
-  late AiSettings settings;
+  late CourseWriter writer;
+  late PlanActions actions;
   late List<http.Response> replies;
   late List<Map<String, dynamic>> sent;
 
-  setUpAll(sqfliteFfiInit);
-
   setUp(() async {
-    temp = await Directory.systemTemp.createTemp('course_writer_test');
-    db = await openAppDatabase(
-      factory: databaseFactoryFfi,
-      path: p.join(temp.path, 'test.db'),
-    );
-    store = await PlannerStore.open(db);
-    library = DeckLibrary(
-      store: CardStore(db),
-      root: temp,
-      audioChecker: _AllPlayable(),
-    );
-    settings = await AiSettings.load(CardStore(db));
+    h = await CoreHarness.open();
+    store = await PlannerStore.open(h.db);
     replies = [];
     sent = [];
-  });
-
-  tearDown(() async {
-    await db.close();
-    await temp.delete(recursive: true);
-  });
-
-  CourseWriter writer() => CourseWriter(
-    store: store,
-    writer: DeckWriter(
-      ClaudeApi(
-        apiKey: 'k',
-        client: MockClient((r) async {
-          sent.add(
-            jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>,
-          );
-          return replies.removeAt(0);
-        }),
+    writer = CourseWriter(
+      planner: store,
+      writer: DeckWriter(
+        ClaudeApi(
+          apiKey: 'k',
+          client: MockClient((r) async {
+            sent.add(
+              jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>,
+            );
+            return replies.removeAt(0);
+          }),
+        ),
       ),
-    ),
-    library: library,
-    settings: settings,
-  );
+      library: h.library,
+      settings: h.settings,
+    );
+    actions = PlanActions(
+      planner: store,
+      courses: h.courses,
+      library: h.library,
+      writer: writer,
+    );
+  });
 
-  /// An accepted course with the two decks from planner_test's overview.
-  Future<Course> acceptedCourse() async {
+  tearDown(() => h.close());
+
+  /// Accepts a course with the two decks from planner_test's overview, and
+  /// waits for their words.
+  Future<PlannedCourse> acceptedCourse() async {
     final course = await store.startCourse(
       effort: EffortLevel.balanced,
       systemPrompt: PlannerClient.systemPrompt(DateTime(2026, 10, 6)),
     );
-    await store.accept(course.id, overview);
-    return (await store.latestCourse())!;
+    await actions.accept(course, overview);
+    await idle(writer);
+    return (await store.course(course.id))!;
   }
 
-  /// One of your own decks in Spanish, with a card whose answer is [answer].
-  Future<void> yourDeckWith(String answer) async {
-    final deckId = await library.store.insertDeck(
-      name: 'Mine',
-      languageCode: 'es-ES',
-      createdAt: DateTime(2026),
-    );
-    await library.store.insertCards(
-      deckId: deckId,
-      languageCode: 'es-ES',
-      origin: CardOrigin.imported,
-      cards: [
-        NewCardRow(
-          promptAudioPath: 'p',
-          answerAudioPath: 'a',
-          promptText: 'the beer',
-          answerText: answer,
-        ),
-      ],
-      createdAt: DateTime(2026),
-    );
-  }
+  /// The answers on a planned deck's cards.
+  Future<List<String?>> answers(CourseDeck deck) async => [
+    for (final c in await h.store.cardsInDeck(deck.deckId)) c.answerText,
+  ];
 
   test(
     'writes every deck in order, leaving out what you already have',
     () async {
-      await yourDeckWith('la cerveza');
-      final course = await acceptedCourse();
+      await h.deck('Mine', ['la cerveza'], withAudio: true);
       replies.addAll([
-        deckReply(['hola', 'gracias', 'La cerveza']), // Yours already.
+        // "La cerveza" is yours already.
+        deckReply(
+          ['hola', 'gracias', 'La cerveza'],
+          guesses: {'hola': 'known', 'gracias': 'rusty'},
+        ),
         deckReply(['la cuenta', 'Gracias']), // In the first deck.
       ]);
-
-      await writer().writeAll(course);
+      final course = await acceptedCourse();
 
       final decks = await store.courseDecks(course.id);
       expect(
         [for (final d in decks) d.status],
         [DeckStatus.written, DeckStatus.written],
       );
-      expect(
-        [for (final w in await store.words(decks[0].id)) w.answer],
-        ['hola', 'gracias'],
-      );
-      expect(
-        [for (final w in await store.words(decks[1].id)) w.answer],
-        ['la cuenta'],
-      );
+      expect(await answers(decks[0]), ['hola', 'gracias']);
+      expect(await answers(decks[1]), ['la cuenta']);
       expect([for (final d in decks) d.duplicatesRemoved], [1, 1]);
-      expect(
-        decks[0].model,
-        ClaudeModel.sonnet,
-      ); // Balanced writes with Sonnet.
+      // Balanced writes with Sonnet.
+      expect(decks[0].model, ClaudeModel.sonnet);
       expect(decks[0].cost, greaterThan(0));
 
-      // What Claude was told: your words in the cached part, the first deck's
-      // words for the second deck, and each deck's own details.
+      // Text only, in the real course, with Claude's guesses as marks.
+      final cards = await h.store.cardsInDeck(decks[0].deckId);
+      expect(cards.every((c) => !c.hasAudio), isTrue);
+      expect([for (final c in cards) c.mark], [
+        CardMark.known,
+        CardMark.practise,
+      ]);
+      final real = (await h.courses.decks(course.courseId!));
+      expect([for (final d in real) d.name], ['Survival basics', 'Eating out']);
+      expect((await h.courses.course(course.courseId!))!.onHome, isFalse);
+
+      // What Claude was told: the brief and your words in the cached part,
+      // the first deck's words for the second deck, and each deck's own
+      // details.
       final first = (sent[0]['messages'] as List).single['content'] as List;
+      expect(first[0]['text'], contains(overview.brief));
+      expect(first[0]['text'], isNot(contains(overview.description)));
       expect(first[0]['text'], contains('- la cerveza'));
       expect(first[0]['cache_control'], {'type': 'ephemeral'});
       expect(first[1]['text'], contains('(none)'));
@@ -201,13 +190,11 @@ void main() {
   );
 
   test('a failed deck says why; Retry writes it again', () async {
-    final course = await acceptedCourse();
     replies.addAll([
       http.Response('{}', 529), // Busy.
       deckReply(['la cuenta']),
     ]);
-    final w = writer();
-    await w.writeAll(course);
+    final course = await acceptedCourse();
 
     var decks = await store.courseDecks(course.id);
     expect(decks[0].status, DeckStatus.failed);
@@ -216,65 +203,72 @@ void main() {
     expect(decks[1].status, DeckStatus.written);
 
     replies.add(deckReply(['hola']));
-    await w.rewrite(course, decks[0]);
+    await writer.rewrite(course, decks[0]);
     decks = await store.courseDecks(course.id);
     expect(decks[0].status, DeckStatus.written);
     expect(decks[0].error, isNull);
+    expect(await answers(decks[0]), ['hola']);
   });
 
-  test(
-    'a rewrite replaces the deck\'s words and avoids the other decks\'',
-    () async {
-      final course = await acceptedCourse();
-      replies.addAll([
-        deckReply(['hola', 'adiós']),
-        deckReply(['la cuenta']),
-      ]);
-      final w = writer();
-      await w.writeAll(course);
-      var decks = await store.courseDecks(course.id);
+  test('a rewrite keeps your learned words and replaces the rest', () async {
+    replies.addAll([
+      deckReply(['hola', 'adiós', 'buenas']),
+      deckReply(['la cuenta']),
+    ]);
+    final course = await acceptedCourse();
+    var decks = await store.courseDecks(course.id);
 
-      await store.updateDeck(
-        decks[0].id,
-        targetWords: 10,
-        instructions: 'Only greetings.',
-      );
-      replies.add(deckReply(['buenos días', 'la cuenta'])); // In deck 2.
-      await w.rewrite(course, (await store.courseDecks(course.id))[0]);
+    // You've answered "hola", and know "adiós"; "buenas" is still new.
+    final [hola, adios, _] = await h.store.cardsInDeck(decks[0].deckId);
+    final now = DateTime(2026, 10, 7);
+    await h.store.recordReview(
+      cardId: hola.id,
+      rating: Rating.good.value,
+      reviewedAt: now,
+      inputMethod: 'button',
+      schedule: CardScheduler(enableFuzzing: false).review(
+        cardId: hola.id,
+        current: null,
+        rating: Rating.good,
+        at: now,
+      ),
+    );
+    await h.store.setMark(adios.id, CardMark.known, now);
 
-      decks = await store.courseDecks(course.id);
-      expect(
-        [for (final w in await store.words(decks[0].id)) w.answer],
-        ['buenos días'],
-      );
-      expect(
-        sent.last['messages'].single['content'][1]['text'],
-        contains('- la cuenta'),
-      );
-      expect(
-        sent.last['messages'].single['content'][2]['text'],
-        contains('About 10 cards'),
-      );
-      expect(
-        sent.last['messages'].single['content'][2]['text'],
-        contains('Only greetings.'),
-      );
-    },
-  );
+    await store.updateDeck(
+      decks[0].id,
+      targetWords: 10,
+      instructions: 'Only greetings.',
+    );
+    replies.add(deckReply(['buenos días', 'la cuenta'])); // In deck 2.
+    await writer.rewrite(course, (await store.courseDecks(course.id))[0]);
+
+    decks = await store.courseDecks(course.id);
+    expect(await answers(decks[0]), ['hola', 'adiós', 'buenos días']);
+    final request = sent.last['messages'].single['content'] as List;
+    // The learned words are listed so they aren't repeated...
+    expect(request[1]['text'], contains('- hola'));
+    expect(request[1]['text'], contains('- la cuenta'));
+    // ...and only the rest are asked for.
+    expect(request[2]['text'], contains('About 8 cards'));
+    expect(request[2]['text'], contains('Only greetings.'));
+  });
 
   test('carries on after the app was closed part-way', () async {
-    final course = await acceptedCourse();
-    final decks = await store.courseDecks(course.id);
-    // As if the app closed while writing the first deck.
-    await store.setDeckStatus(decks[0].id, DeckStatus.writing);
     replies.addAll([
       deckReply(['hola']),
       deckReply(['la cuenta']),
     ]);
-    await writer().writeAll(course);
+    final course = await acceptedCourse();
+    final decks = await store.courseDecks(course.id);
+    // As if the app closed while rewriting the first deck.
+    await store.setDeckStatus(decks[0].id, DeckStatus.writing);
+    replies.add(deckReply(['buenos días']));
+    await writer.writeAll(course);
     expect(
       [for (final d in await store.courseDecks(course.id)) d.status],
       [DeckStatus.written, DeckStatus.written],
     );
+    expect(await answers(decks[0]), ['buenos días']);
   });
 }

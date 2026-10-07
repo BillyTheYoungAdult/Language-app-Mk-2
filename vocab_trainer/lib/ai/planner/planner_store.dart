@@ -1,32 +1,54 @@
-// Where the course planner keeps its courses, chats and planned decks: three
-// tables of its own (names starting `ai_`) in the app's database, created and
-// upgraded here by the AI add-on, so the plain app's database never has them.
-// See COURSE_PLANNER.md, "Data".
+// Where the course planner keeps its own records: tables of its own (names
+// starting `ai_`) in the app's database, created and upgraded here by the AI
+// add-on, so the plain app's database never has them.
+//
+//   ai_courses          a course being planned: its chat's instructions, the
+//                       overview (and while editing, the new draft), and once
+//                       accepted, the core course it became
+//   ai_course_messages  the chat, exactly as sent and received
+//   ai_course_decks     each planned deck's topic, instructions and writing
+//                       status, linked to its real (core) deck
+//
+// The words themselves are ordinary cards in the core decks (text only until
+// their audio is made). See COURSE_PLANNER.md, "Data".
 
 import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
-import '../../data/models.dart' show toDbTime;
+import '../../data/models.dart' show toDbDate, toDbTime;
 import '../claude_api.dart';
 import 'course_overview.dart';
 import 'effort.dart';
 
-enum CourseStatus { planning, accepted }
+enum PlanStatus {
+  /// Chatting and writing overviews.
+  planning,
 
-class Course {
-  const Course({
+  /// Accepted: a real course (on Home once added there).
+  accepted,
+
+  /// Being changed with "Edit course": back in the planner (and still on
+  /// Home) until the new overview is accepted.
+  replanning,
+}
+
+/// A course in the planner.
+class PlannedCourse {
+  const PlannedCourse({
     required this.id,
     required this.status,
     required this.effort,
     required this.systemPrompt,
     required this.createdAt,
     this.overview,
-    this.onHome = false,
+    this.draft,
+    this.courseId,
+    this.title,
   });
 
   final int id;
-  final CourseStatus status;
+  final PlanStatus status;
   final EffortLevel effort;
 
   /// The chat's instructions to Claude, written once when the course is
@@ -35,16 +57,27 @@ class Course {
   final String systemPrompt;
   final DateTime createdAt;
 
-  /// The latest overview, once there is one.
+  /// The latest overview while planning; once accepted, the plan in use
+  /// (its brief is what each deck is written from).
   final CourseOverview? overview;
 
-  /// Whether "Add to Home screen" has been pressed.
-  final bool onHome;
+  /// While editing an accepted course: the new overview, not accepted yet.
+  final CourseOverview? draft;
+
+  /// The real course, once accepted.
+  final int? courseId;
+
+  /// A title you gave it before accepting it (afterwards, the real course's
+  /// title is the one that counts).
+  final String? title;
+
+  bool get accepted => status != PlanStatus.planning;
 }
 
 /// What a message is, for showing it: an ordinary chat turn, your request
-/// for an overview, or Claude's overview.
-enum MessageKind { chat, overviewRequest, overview }
+/// for an overview, Claude's overview, or the app's progress report (sent
+/// to Claude with your next message when you edit a course).
+enum MessageKind { chat, overviewRequest, overview, progress }
 
 class PlannerMessage {
   const PlannerMessage({
@@ -77,48 +110,31 @@ class PlannerMessage {
 
   /// What this turn cost, in US dollars (0 for yours).
   double get cost => model == null ? 0 : usage.cost(model!);
-
-  /// As the Messages API wants it.
-  Map<String, Object> toApi() => {'role': role, 'content': content};
 }
 
-/// Where an accepted course's deck has got to (stage 2: its words; stage 3
-/// will add its audio).
+/// Where a planned deck's words have got to.
 enum DeckStatus {
-  /// Waiting for its words to be written.
+  /// Waiting for its words to be written (or rewritten).
   planned,
   writing,
 
-  /// Words written (text only).
+  /// Words written (its audio is the core app's business).
   written,
 
   /// Claude couldn't write it; see [CourseDeck.error].
-  failed,
+  failed;
 
-  /// Waiting for its audio (Generate / Generate all).
-  audioQueued,
-  makingAudio,
-
-  /// Audio made: it's a real deck now ([CourseDeck.deckId]).
-  ready,
-
-  /// The audio couldn't be made; see [CourseDeck.error].
-  audioFailed;
-
-  /// Its words are written (whatever has happened to its audio since).
-  bool get hasWords => switch (this) {
-    planned || writing || failed => false,
-    _ => true,
+  static DeckStatus fromDb(String value) => switch (value) {
+    'planned' => planned,
+    // Interrupted: it starts again.
+    'writing' => planned,
+    'failed' => failed,
+    // Before version 4 the audio's progress was kept here too.
+    _ => written,
   };
-
-  /// Its words can be edited (no audio made or being made).
-  bool get editable => this == written || this == failed;
-
-  /// Its words are written and it can have audio made.
-  bool get canMakeAudio => this == written || this == audioFailed;
 }
 
-/// A word Claude wrote for a deck, before it's saved.
+/// A word Claude wrote for a deck, before it's saved as a card.
 class WordDraft {
   const WordDraft({
     required this.prompt,
@@ -137,37 +153,23 @@ class WordDraft {
   final String kind;
 
   /// Claude's guess at whether you know it already: `new`, `rusty` or
-  /// `known` (used by stage 4's Know / Practise / Don't know).
+  /// `known` (pre-ticks Don't know / Practise this / I know this).
   final String guess;
 }
 
-/// A saved word in a course's deck.
-class CourseWord extends WordDraft {
-  const CourseWord({
-    required this.id,
-    required super.prompt,
-    required super.answer,
-    required super.kind,
-    required super.guess,
-  });
-
-  final int id;
-}
-
-/// One deck of an accepted course.
+/// One planned deck of an accepted course: what the planner knows about the
+/// real deck [deckId].
 class CourseDeck {
   const CourseDeck({
     required this.id,
     required this.courseId,
-    required this.position,
+    required this.deckId,
     required this.title,
     required this.topic,
     required this.targetWords,
     required this.mix,
     required this.instructions,
     required this.status,
-    required this.wordCount,
-    this.deckId,
     this.error,
     this.model,
     this.usage = const ClaudeUsage(),
@@ -175,10 +177,12 @@ class CourseDeck {
   });
 
   final int id;
+
+  /// The planner's course.
   final int courseId;
 
-  /// 0 for the first deck to learn.
-  final int position;
+  /// The real deck.
+  final int deckId;
   final String title;
   final String topic;
   final int targetWords;
@@ -188,29 +192,19 @@ class CourseDeck {
   final String instructions;
   final DeckStatus status;
 
-  /// How many words it has now.
-  final int wordCount;
-
-  /// The real deck (with audio), once made.
-  final int? deckId;
-
   /// Why writing it failed, if it did.
   final String? error;
 
-  /// The model that wrote it, and what that used.
+  /// The model that wrote it (last time), and what that used.
   final ClaudeModel? model;
   final ClaudeUsage usage;
 
-  /// Words Claude wrote that were already in your collection or an earlier
+  /// Words Claude wrote that were already in your collection or another
   /// deck, and so were left out.
   final int duplicatesRemoved;
 
   /// What writing it cost, in US dollars.
   double get cost => model == null ? 0 : usage.cost(model!);
-
-  /// It can have its audio made: words written, no audio yet, and at least
-  /// one word left.
-  bool get canMakeAudio => status.canMakeAudio && wordCount > 0;
 }
 
 class PlannerStore {
@@ -219,11 +213,12 @@ class PlannerStore {
   final Database _db;
 
   /// Bump when the tables below change, and add the upgrade to [open].
-  static const _version = 3;
+  static const _version = 4;
   static const _versionKey = 'ai_planner_schema_version';
 
-  /// Opens the store, creating its tables the first time.
-  static Future<PlannerStore> open(Database db) async {
+  /// Opens the store, creating its tables the first time. The core
+  /// database must be open (and upgraded) first.
+  static Future<PlannerStore> open(Database db, {DateTime? now}) async {
     final rows = await db.query(
       'settings',
       where: 'key = ?',
@@ -302,10 +297,14 @@ class PlannerStore {
       });
     }
     if (version < 3) {
-      // Stage 3: is the course on the Home screen.
+      // Stage 3: is the course on the Home screen. (Since version 4, the
+      // core course's own on_home says.)
       await db.execute(
         'ALTER TABLE ai_courses ADD COLUMN on_home INTEGER NOT NULL DEFAULT 0',
       );
+    }
+    if (version < 4) {
+      await db.transaction((txn) => _upgradeTo4(txn, now ?? DateTime.now()));
     }
     if (version < _version) {
       await db.insert('settings', {
@@ -316,290 +315,322 @@ class PlannerStore {
     return PlannerStore._(db);
   }
 
-  /// The course started most recently, or null if there are none yet.
-  Future<Course?> latestCourse() async {
-    final rows = await _db.query('ai_courses', orderBy: 'id DESC', limit: 1);
+  /// Version 4: courses move into the core app (both apps have them now).
+  /// Each accepted course becomes a core course; its decks become core
+  /// decks in it (a deck still waiting for audio becomes text-only cards),
+  /// and the planner's own word list goes. Claude's guesses become marks.
+  static Future<void> _upgradeTo4(Transaction txn, DateTime now) async {
+    for (final column in [
+      'course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL',
+      'title TEXT',
+      'draft_json TEXT',
+    ]) {
+      await txn.execute('ALTER TABLE ai_courses ADD COLUMN $column');
+    }
+    final created = toDbTime(now);
+    final accepted = await txn.query(
+      'ai_courses',
+      where: 'status = ?',
+      whereArgs: ['accepted'],
+    );
+    for (final row in accepted) {
+      final json = row['overview_json'] as String?;
+      if (json == null) continue;
+      final overview = CourseOverview.decode(json);
+      final courseId = await txn.insert('courses', {
+        'title': overview.title,
+        'language_code': overview.languageCode,
+        'description': overview.description,
+        'on_home': row['on_home'] ?? 0,
+        'daily_goal': overview.dailyGoal,
+        'base_date': toDbDate(now),
+        'created_at': row['created_at'],
+      });
+      await txn.update(
+        'ai_courses',
+        // Saved again so it has a brief (the old description).
+        {'course_id': courseId, 'overview_json': overview.encode()},
+        where: 'id = ?',
+        whereArgs: [row['id']],
+      );
+      final decks = await txn.query(
+        'ai_course_decks',
+        where: 'course_id = ?',
+        whereArgs: [row['id']],
+        orderBy: 'position',
+      );
+      for (final deck in decks) {
+        var deckId = deck['deck_id'] as int?;
+        if (deckId == null) {
+          deckId = await txn.insert('decks', {
+            'name': deck['title'],
+            'language_code': overview.languageCode,
+            'created_at': created,
+          });
+          final words = await txn.query(
+            'ai_course_words',
+            where: 'course_deck_id = ?',
+            whereArgs: [deck['id']],
+            orderBy: 'position',
+          );
+          for (final word in words) {
+            final mark = markForGuess('${word['guess']}');
+            await txn.insert('cards', {
+              'deck_id': deckId,
+              'prompt_audio_path': '',
+              'answer_audio_path': '',
+              'prompt_text': word['prompt'],
+              'answer_text': word['answer'],
+              'language_code': overview.languageCode,
+              'source': 'ai',
+              'created_at': created,
+              'mark': mark,
+              'marked_at': mark == null ? null : created,
+            });
+          }
+        }
+        await txn.update(
+          'decks',
+          {'course_id': courseId, 'course_position': deck['position']},
+          where: 'id = ?',
+          whereArgs: [deckId],
+        );
+        await txn.update(
+          'ai_course_decks',
+          {
+            'deck_id': deckId,
+            'status': DeckStatus.fromDb('${deck['status']}').name,
+          },
+          where: 'id = ?',
+          whereArgs: [deck['id']],
+        );
+      }
+      // Progress is measured from today, from what's learned already.
+      final learned = Sqflite.firstIntValue(await txn.rawQuery(
+            'SELECT COUNT(*) FROM cards c JOIN decks d ON d.id = c.deck_id '
+            "WHERE d.course_id = ? AND (c.fsrs_due IS NOT NULL OR c.mark = 'known')",
+            [courseId],
+          )) ??
+          0;
+      await txn.update(
+        'courses',
+        {'base_learned': learned},
+        where: 'id = ?',
+        whereArgs: [courseId],
+      );
+    }
+    await txn.execute('DROP TABLE ai_course_words');
+  }
+
+  /// The card mark for Claude's guess: `known` → I know this, `rusty` →
+  /// Practise this, `new` → none.
+  static String? markForGuess(String guess) => switch (guess) {
+    'known' => 'known',
+    'rusty' => 'practise',
+    _ => null,
+  };
+
+  // ---- Courses.
+
+  /// The courses the planner shows: still being planned, accepted but not
+  /// added to Home yet, or being edited. Newest first.
+  Future<List<PlannedCourse>> plannerCourses() async {
+    final rows = await _db.rawQuery('''
+      SELECT a.* FROM ai_courses a LEFT JOIN courses c ON c.id = a.course_id
+      WHERE a.status IN ('planning', 'replanning')
+        OR (a.status = 'accepted' AND c.on_home = 0)
+      ORDER BY a.id DESC''');
+    return [for (final row in rows) _course(row)];
+  }
+
+  Future<PlannedCourse?> course(int id) async {
+    final rows = await _db.query(
+      'ai_courses',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
     return rows.isEmpty ? null : _course(rows.single);
   }
 
-  Future<Course> startCourse({
+  /// The planner's course behind a real course, if it was planned here.
+  Future<PlannedCourse?> courseFor(int coreCourseId) async {
+    final rows = await _db.query(
+      'ai_courses',
+      where: 'course_id = ?',
+      whereArgs: [coreCourseId],
+    );
+    return rows.isEmpty ? null : _course(rows.single);
+  }
+
+  Future<PlannedCourse> startCourse({
     required EffortLevel effort,
     required String systemPrompt,
   }) async {
     final id = await _db.insert('ai_courses', {
-      'status': CourseStatus.planning.name,
+      'status': PlanStatus.planning.name,
       'effort': effort.name,
       'system_prompt': systemPrompt,
       'created_at': toDbTime(DateTime.now()),
     });
-    return (await _courseById(id))!;
+    return (await course(id))!;
   }
 
-  Future<void> setEffort(int courseId, EffortLevel effort) => _db.update(
-    'ai_courses',
-    {'effort': effort.name},
-    where: 'id = ?',
-    whereArgs: [courseId],
-  );
+  Future<void> _update(int courseId, Map<String, Object?> values) =>
+      _db.update('ai_courses', values, where: 'id = ?', whereArgs: [courseId]);
 
-  /// Keeps Claude's latest overview with the course.
+  Future<void> setEffort(int courseId, EffortLevel effort) =>
+      _update(courseId, {'effort': effort.name});
+
+  /// A title of your own, before the course is accepted.
+  Future<void> setTitle(int courseId, String title) =>
+      _update(courseId, {'title': title});
+
+  /// Keeps Claude's latest overview with the course (or your edits to it).
   Future<void> saveOverview(int courseId, CourseOverview overview) =>
-      _db.update(
-        'ai_courses',
-        {'overview_json': overview.encode()},
-        where: 'id = ?',
-        whereArgs: [courseId],
-      );
+      _update(courseId, {'overview_json': overview.encode()});
 
-  /// "Accept": the course's plan is settled, and its decks are listed (to
-  /// be written in stage 2).
-  Future<void> accept(int courseId, CourseOverview overview) =>
-      _db.transaction((txn) async {
-        await txn.update(
-          'ai_courses',
-          {
-            'status': CourseStatus.accepted.name,
-            'overview_json': overview.encode(),
-          },
-          where: 'id = ?',
-          whereArgs: [courseId],
-        );
-        await txn.delete(
-          'ai_course_decks',
-          where: 'course_id = ?',
-          whereArgs: [courseId],
-        );
-        for (final (i, deck) in overview.decks.indexed) {
-          await txn.insert('ai_course_decks', {
-            'course_id': courseId,
-            'position': i,
-            'title': deck.title,
-            'topic': deck.topic,
-            'target_words': deck.targetWords,
-            'mix': deck.mix,
-            'instructions': deck.instructions,
-            'status': 'planned',
-          });
-        }
-      });
+  /// While editing an accepted course: the new overview, not accepted yet.
+  Future<void> saveDraft(int courseId, CourseOverview? draft) =>
+      _update(courseId, {'draft_json': draft?.encode()});
 
-  /// How many decks a course has listed (after Accept).
-  Future<int> deckCount(int courseId) async =>
-      Sqflite.firstIntValue(
-        await _db.rawQuery(
-          'SELECT COUNT(*) FROM ai_course_decks WHERE course_id = ?',
-          [courseId],
-        ),
-      ) ??
-      0;
+  /// "Accept": the plan is settled and became the real course [coreCourseId].
+  Future<void> accept(
+    int courseId,
+    CourseOverview overview,
+    int coreCourseId,
+  ) => _update(courseId, {
+    'status': PlanStatus.accepted.name,
+    'overview_json': overview.encode(),
+    'draft_json': null,
+    'course_id': coreCourseId,
+  });
 
-  /// An accepted course's decks, first to learn first, with how many words
-  /// each has.
+  Future<void> setStatus(int courseId, PlanStatus status) =>
+      _update(courseId, {'status': status.name});
+
+  /// Deletes the planner's course: its chat and planned decks go with it.
+  Future<void> deleteCourse(int courseId) =>
+      _db.delete('ai_courses', where: 'id = ?', whereArgs: [courseId]);
+
+  // ---- Planned decks.
+
+  static const _deckSelect = '''
+      SELECT p.* FROM ai_course_decks p JOIN decks d ON d.id = p.deck_id''';
+
+  /// An accepted course's planned decks, in the course's order (decks
+  /// deleted from Home are left out).
   Future<List<CourseDeck>> courseDecks(int courseId) async {
     final rows = await _db.rawQuery(
-      '''
-      SELECT d.*, COUNT(w.id) AS word_count
-      FROM ai_course_decks d
-      LEFT JOIN ai_course_words w ON w.course_deck_id = d.id
-      WHERE d.course_id = ?
-      GROUP BY d.id
-      ORDER BY d.position''',
+      '$_deckSelect WHERE p.course_id = ? ORDER BY d.course_position, d.id',
       [courseId],
     );
     return [for (final row in rows) _courseDeck(row)];
   }
 
-  Future<CourseDeck> courseDeck(int id) async {
-    final rows = await _db.rawQuery(
-      '''
-      SELECT d.*, COUNT(w.id) AS word_count
-      FROM ai_course_decks d
-      LEFT JOIN ai_course_words w ON w.course_deck_id = d.id
-      WHERE d.id = ?
-      GROUP BY d.id''',
-      [id],
-    );
-    return _courseDeck(rows.single);
+  Future<CourseDeck?> courseDeck(int id) async {
+    final rows = await _db.rawQuery('$_deckSelect WHERE p.id = ?', [id]);
+    return rows.isEmpty ? null : _courseDeck(rows.single);
   }
 
-  /// A deck's words, in the order Claude wrote them.
-  Future<List<CourseWord>> words(int courseDeckId) async {
-    final rows = await _db.query(
-      'ai_course_words',
-      where: 'course_deck_id = ?',
-      whereArgs: [courseDeckId],
-      orderBy: 'position',
-    );
-    return [
-      for (final row in rows)
-        CourseWord(
-          id: row['id'] as int,
-          prompt: row['prompt'] as String,
-          answer: row['answer'] as String,
-          kind: row['kind'] as String,
-          guess: row['guess'] as String,
-        ),
-    ];
+  /// What the planner knows about the real deck [deckId], if it planned it.
+  Future<CourseDeck?> deckFor(int deckId) async {
+    final rows = await _db.rawQuery('$_deckSelect WHERE p.deck_id = ?', [
+      deckId,
+    ]);
+    return rows.isEmpty ? null : _courseDeck(rows.single);
   }
 
-  /// The answers of every word in a course's decks, except [exceptDeckId]'s
-  /// (for checking a rewritten deck against all the others).
-  Future<List<String>> courseAnswers(int courseId, {int? exceptDeckId}) async {
-    final rows = await _db.rawQuery(
-      '''
-      SELECT w.answer FROM ai_course_words w
-      JOIN ai_course_decks d ON d.id = w.course_deck_id
-      WHERE d.course_id = ? AND d.id != ?''',
-      [courseId, exceptDeckId ?? -1],
-    );
-    return [for (final row in rows) row['answer'] as String];
-  }
+  /// A new planned deck for the real deck [deckId], waiting for its words.
+  Future<void> addDeck(
+    int courseId,
+    PlannedDeck deck, {
+    required int deckId,
+    required int position,
+  }) => _db.insert('ai_course_decks', {
+    'course_id': courseId,
+    'position': position,
+    'title': deck.title,
+    'topic': deck.topic,
+    'target_words': deck.targetWords,
+    'mix': deck.mix,
+    'instructions': deck.instructions,
+    'status': DeckStatus.planned.name,
+    'deck_id': deckId,
+  });
+
+  /// A planned deck's new plan (when editing the course). [rewrite] puts it
+  /// back in line for new words.
+  Future<void> replan(
+    int id,
+    PlannedDeck deck, {
+    required int position,
+    required bool rewrite,
+  }) => _db.update(
+    'ai_course_decks',
+    {
+      'position': position,
+      'title': deck.title,
+      'topic': deck.topic,
+      'target_words': deck.targetWords,
+      'mix': deck.mix,
+      'instructions': deck.instructions,
+      if (rewrite) 'status': DeckStatus.planned.name,
+      if (rewrite) 'error': null,
+    },
+    where: 'id = ?',
+    whereArgs: [id],
+  );
+
+  Future<void> removeDeck(int id) =>
+      _db.delete('ai_course_decks', where: 'id = ?', whereArgs: [id]);
 
   Future<void> setDeckStatus(
-    int courseDeckId,
+    int id,
     DeckStatus status, {
     String? error,
   }) => _db.update(
     'ai_course_decks',
     {'status': status.name, 'error': error},
     where: 'id = ?',
-    whereArgs: [courseDeckId],
+    whereArgs: [id],
   );
 
-  /// Replaces a deck's words with [words] (all at once, so a deck is never
-  /// half old, half new) and marks it written.
-  Future<void> saveDeckWords(
-    int courseDeckId,
-    List<WordDraft> words, {
+  /// A deck's words are written: what it cost, and how many repeats were
+  /// left out.
+  Future<void> markWritten(
+    int id, {
     required ClaudeModel? model,
     required ClaudeUsage usage,
     required int duplicatesRemoved,
-  }) => _db.transaction((txn) async {
-    await txn.delete(
-      'ai_course_words',
-      where: 'course_deck_id = ?',
-      whereArgs: [courseDeckId],
-    );
-    for (final (i, word) in words.indexed) {
-      await txn.insert('ai_course_words', {
-        'course_deck_id': courseDeckId,
-        'position': i,
-        'prompt': word.prompt,
-        'answer': word.answer,
-        'kind': word.kind,
-        'guess': word.guess,
-      });
-    }
-    await txn.update(
-      'ai_course_decks',
-      {
-        'status': DeckStatus.written.name,
-        'error': null,
-        'model': model?.id,
-        'input_tokens': usage.inputTokens,
-        'output_tokens': usage.outputTokens,
-        'cache_read_tokens': usage.cacheReadTokens,
-        'cache_write_tokens': usage.cacheWriteTokens,
-        'duplicates_removed': duplicatesRemoved,
-      },
-      where: 'id = ?',
-      whereArgs: [courseDeckId],
-    );
-  });
-
-  /// The ✕ on a word.
-  Future<void> removeWord(int wordId) =>
-      _db.delete('ai_course_words', where: 'id = ?', whereArgs: [wordId]);
-
-  /// Every accepted course, oldest first.
-  Future<List<Course>> acceptedCourses() async {
-    final rows = await _db.query(
-      'ai_courses',
-      where: 'status = ?',
-      whereArgs: [CourseStatus.accepted.name],
-      orderBy: 'id',
-    );
-    return [for (final row in rows) _course(row)];
-  }
-
-  Future<Course?> course(int id) => _courseById(id);
-
-  /// "Add to Home screen".
-  Future<void> putOnHome(int courseId) => _db.update(
-    'ai_courses',
-    {'on_home': 1},
-    where: 'id = ?',
-    whereArgs: [courseId],
-  );
-
-  /// Generate / Generate all: these decks wait for their audio.
-  Future<void> queueAudio(Iterable<int> courseDeckIds) =>
-      _db.transaction((txn) async {
-        for (final id in courseDeckIds) {
-          await txn.update(
-            'ai_course_decks',
-            {'status': DeckStatus.audioQueued.name, 'error': null},
-            where: 'id = ?',
-            whereArgs: [id],
-          );
-        }
-      });
-
-  /// The next deck waiting for audio (any course; the order you queued
-  /// courses, then first to learn), or null. A deck left "making audio"
-  /// when the app closed counts as waiting.
-  Future<CourseDeck?> nextForAudio() async {
-    final rows = await _db.rawQuery(
-      '''
-      SELECT d.*, COUNT(w.id) AS word_count
-      FROM ai_course_decks d
-      LEFT JOIN ai_course_words w ON w.course_deck_id = d.id
-      WHERE d.status IN (?, ?)
-      GROUP BY d.id
-      ORDER BY d.course_id, d.position
-      LIMIT 1''',
-      [DeckStatus.makingAudio.name, DeckStatus.audioQueued.name],
-    );
-    return rows.isEmpty ? null : _courseDeck(rows.single);
-  }
-
-  /// How many decks are waiting for audio, or having it made.
-  Future<int> audioWaiting() async =>
-      Sqflite.firstIntValue(
-        await _db.rawQuery(
-          'SELECT COUNT(*) FROM ai_course_decks WHERE status IN (?, ?)',
-          [DeckStatus.makingAudio.name, DeckStatus.audioQueued.name],
-        ),
-      ) ??
-      0;
-
-  /// "Stop generating": everything waiting goes back to just its words.
-  Future<void> unqueueAudio() => _db.update(
+  }) => _db.update(
     'ai_course_decks',
-    {'status': DeckStatus.written.name},
-    where: 'status IN (?, ?)',
-    whereArgs: [DeckStatus.makingAudio.name, DeckStatus.audioQueued.name],
-  );
-
-  /// A deck's audio is made: it's the real deck [deckId] now.
-  Future<void> linkDeck(int courseDeckId, int deckId) => _db.update(
-    'ai_course_decks',
-    {'status': DeckStatus.ready.name, 'deck_id': deckId, 'error': null},
+    {
+      'status': DeckStatus.written.name,
+      'error': null,
+      'model': model?.id,
+      'input_tokens': usage.inputTokens,
+      'output_tokens': usage.outputTokens,
+      'cache_read_tokens': usage.cacheReadTokens,
+      'cache_write_tokens': usage.cacheWriteTokens,
+      'duplicates_removed': duplicatesRemoved,
+    },
     where: 'id = ?',
-    whereArgs: [courseDeckId],
+    whereArgs: [id],
   );
 
   /// "Edit deck": a new word count or instructions (rewrite to apply).
   Future<void> updateDeck(
-    int courseDeckId, {
+    int id, {
     required int targetWords,
     required String instructions,
   }) => _db.update(
     'ai_course_decks',
     {'target_words': targetWords, 'instructions': instructions},
     where: 'id = ?',
-    whereArgs: [courseDeckId],
+    whereArgs: [id],
   );
+
+  // ---- The chat.
 
   /// The course's chat, oldest first.
   Future<List<PlannerMessage>> messages(int courseId) async {
@@ -613,7 +644,7 @@ class PlannerStore {
   }
 
   /// Adds a turn to the end of the chat (the only way it ever changes:
-  /// see [Course.systemPrompt]).
+  /// see [PlannedCourse.systemPrompt]).
   Future<PlannerMessage> addMessage({
     required int courseId,
     required String role,
@@ -647,57 +678,43 @@ class PlannerStore {
     );
   }
 
-  /// Takes back your last message when Claude couldn't answer it, so the
-  /// chat never has two of your turns in a row. Only ever the very last
-  /// turn, which nothing after it depends on.
+  /// Takes back one of your turns that Claude never answered (so nothing
+  /// half-done is kept). Only ever at the end of the chat, which nothing
+  /// after it depends on.
   Future<void> removeUnanswered(PlannerMessage message) => _db.delete(
     'ai_course_messages',
     where: 'id = ? AND role = ?',
     whereArgs: [message.id, 'user'],
   );
 
-  Future<Course?> _courseById(int id) async {
-    final rows = await _db.query(
-      'ai_courses',
-      where: 'id = ?',
-      whereArgs: [id],
-    );
-    return rows.isEmpty ? null : _course(rows.single);
-  }
-
-  static Course _course(Map<String, Object?> row) {
+  static PlannedCourse _course(Map<String, Object?> row) {
     final overview = row['overview_json'] as String?;
-    return Course(
+    final draft = row['draft_json'] as String?;
+    return PlannedCourse(
       id: row['id'] as int,
-      status: CourseStatus.values.byName(row['status'] as String),
+      status: PlanStatus.values.byName(row['status'] as String),
       effort: EffortLevel.byName(row['effort'] as String?),
       systemPrompt: row['system_prompt'] as String,
       createdAt: DateTime.parse(row['created_at'] as String),
       overview: overview == null ? null : CourseOverview.decode(overview),
-      onHome: row['on_home'] == 1,
+      draft: draft == null ? null : CourseOverview.decode(draft),
+      courseId: row['course_id'] as int?,
+      title: row['title'] as String?,
     );
   }
 
   static CourseDeck _courseDeck(Map<String, Object?> row) {
     final model = row['model'] as String?;
-    final deckId = row['deck_id'] as int?;
-    var status = DeckStatus.values.byName(row['status'] as String);
-    // Its deck was deleted from Home: back to needing audio.
-    if (status == DeckStatus.ready && deckId == null) {
-      status = DeckStatus.written;
-    }
     return CourseDeck(
       id: row['id'] as int,
       courseId: row['course_id'] as int,
-      position: row['position'] as int,
+      deckId: row['deck_id'] as int,
       title: row['title'] as String,
       topic: row['topic'] as String,
       targetWords: row['target_words'] as int,
       mix: row['mix'] as String,
       instructions: row['instructions'] as String,
-      status: status,
-      wordCount: row['word_count'] as int,
-      deckId: deckId,
+      status: DeckStatus.fromDb(row['status'] as String),
       error: row['error'] as String?,
       model: model == null ? null : ClaudeModel.byId(model),
       usage: ClaudeUsage(

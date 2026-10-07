@@ -16,6 +16,9 @@ abstract class FolderAccess {
 
   /// The files directly inside the folder (not in subfolders).
   Future<List<SourceFile>> listFiles();
+
+  /// The folders directly inside it (a course folder's decks).
+  Future<List<FolderAccess>> listFolders();
 }
 
 class FolderCardSource implements CardSource {
@@ -53,8 +56,15 @@ class FolderCardSource implements CardSource {
     final cards = <NewCard>[];
     final problems = [...parsed.problems];
     for (final row in parsed.rows) {
-      final prompt = byName[row.promptFile.toLowerCase()];
-      final answer = byName[row.answerFile.toLowerCase()];
+      if (row.textOnly) {
+        cards.add(NewCard(
+          promptText: row.promptText,
+          answerText: row.answerText,
+        ));
+        continue;
+      }
+      final prompt = byName[row.promptFile!.toLowerCase()];
+      final answer = byName[row.answerFile!.toLowerCase()];
       if (prompt == null || answer == null) {
         final missing = [
           if (prompt == null) row.promptFile,
@@ -81,7 +91,8 @@ class FolderCardSource implements CardSource {
     if (csvs.isEmpty) {
       throw ImportException(
           'No .csv manifest found in "${folder.name}". Add one listing '
-          'prompt_file, answer_file, prompt_text, answer_text.');
+          'prompt_file, answer_file, prompt_text, answer_text (or just '
+          'prompt_text, answer_text, to make the audio in the app).');
     }
     if (csvs.length == 1) return csvs.single;
     for (final f in csvs) {

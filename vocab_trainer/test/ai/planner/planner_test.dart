@@ -16,6 +16,7 @@ import 'package:vocab_trainer/ai/planner/effort.dart';
 import 'package:vocab_trainer/ai/planner/estimates.dart';
 import 'package:vocab_trainer/ai/planner/planner_client.dart';
 import 'package:vocab_trainer/ai/planner/planner_store.dart';
+import 'package:vocab_trainer/data/course_store.dart';
 import 'package:vocab_trainer/data/database.dart';
 
 /// Claude's content blocks for a reply: hidden thinking (with a signature
@@ -50,7 +51,8 @@ const overview = CourseOverview(
   title: 'Barcelona in 3 weeks',
   languageCode: 'es-ES',
   languageName: 'Spanish (Spain)',
-  description: 'A beginner going on holiday to Barcelona.',
+  description: 'You\'re off to Barcelona for a week.',
+  brief: 'A beginner going on holiday to Barcelona; informal Spain Spanish.',
   timeframe: '3 weeks',
   pace: '15 new words a day',
   newWordsPerWeek: 105,
@@ -94,20 +96,23 @@ void main() {
     await temp.delete(recursive: true);
   });
 
-  Future<Course> newCourse([EffortLevel effort = EffortLevel.balanced]) =>
+  Future<PlannedCourse> newCourse([
+    EffortLevel effort = EffortLevel.balanced,
+  ]) =>
       store.startCourse(
         effort: effort,
         systemPrompt: PlannerClient.systemPrompt(DateTime(2026, 10, 6)),
       );
 
   group('store', () {
-    test('a course, its chat and its accepted decks are saved', () async {
+    test('a course and its chat are saved; it stays in the planner until '
+        'it\'s on Home', () async {
       // Opening again doesn't try to create the tables twice.
       store = await PlannerStore.open(db);
-      expect(await store.latestCourse(), isNull);
+      expect(await store.plannerCourses(), isEmpty);
 
       final course = await newCourse();
-      expect(course.status, CourseStatus.planning);
+      expect(course.status, PlanStatus.planning);
       expect(course.systemPrompt, contains('Today\'s date: 2026-10-06'));
 
       await store.addMessage(
@@ -130,17 +135,38 @@ void main() {
       expect([for (final m in messages) m.role], ['user', 'assistant']);
       // Claude's turn comes back exactly as received, thinking included.
       expect(messages[1].content, blocks('How many words a day?'));
-      expect(messages[1].toApi(), {
+      expect(PlannerClient.apiMessages(messages)[1], {
         'role': 'assistant',
         'content': blocks('How many words a day?'),
       });
       expect(messages[1].cost, closeTo((1000 * 4 + 100 * 20) / 1e6, 1e-9));
 
-      await store.accept(course.id, overview);
-      final accepted = (await store.latestCourse())!;
-      expect(accepted.status, CourseStatus.accepted);
-      expect(accepted.overview!.title, 'Barcelona in 3 weeks');
-      expect(await store.deckCount(course.id), 2);
+      final courses = CourseStore(db);
+      final real = await courses.create(
+        title: overview.title,
+        languageCode: overview.languageCode,
+        onHome: false,
+        now: DateTime(2026, 10, 6),
+      );
+      await store.accept(course.id, overview, real);
+      final accepted = (await store.course(course.id))!;
+      expect(accepted.status, PlanStatus.accepted);
+      expect(accepted.courseId, real);
+      expect(accepted.overview!.brief, overview.brief);
+      expect((await store.courseFor(real))!.id, course.id);
+      expect([for (final c in await store.plannerCourses()) c.id], [course.id]);
+
+      // On Home, it leaves the planner.
+      await courses.putOnHome(real, DateTime(2026, 10, 7));
+      expect(await store.plannerCourses(), isEmpty);
+    });
+
+    test('an old overview, from before the brief, uses its description for '
+        'both', () {
+      final json = overview.toJson()..remove('brief');
+      final old = CourseOverview.fromJson(json);
+      expect(old.brief, old.description);
+      expect(old.endDate, isNull);
     });
 
     test('only an unanswered message of yours can be taken back', () async {
@@ -265,6 +291,78 @@ void main() {
       );
       expect(sent.single['model'], 'claude-sonnet-5-5');
       expect(sent.single['output_config'], {'effort': 'low'});
+    });
+
+    test('the progress report and your message go as one turn', () {
+      PlannerMessage message(int id, String role, Object content,
+              [MessageKind kind = MessageKind.chat]) =>
+          PlannerMessage(
+            id: id,
+            role: role,
+            kind: kind,
+            content: content,
+            text: '',
+          );
+      final turns = PlannerClient.apiMessages([
+        message(1, 'user', 'Barcelona'),
+        message(2, 'assistant', blocks('Got it')),
+        message(3, 'user', 'REPORT', MessageKind.progress),
+        message(4, 'user', 'I have less time now'),
+      ]);
+      expect(turns, [
+        {'role': 'user', 'content': 'Barcelona'},
+        {'role': 'assistant', 'content': blocks('Got it')},
+        {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'REPORT'},
+            {'type': 'text', 'text': 'I have less time now'},
+          ],
+        },
+      ]);
+    });
+
+    test('Update overview asks which deck each one is', () async {
+      final course = await newCourse();
+      final revised = CourseOverview.fromJson({
+        ...overview.toJson(),
+        'end_date': '2026-11-01',
+        'decks': [
+          {
+            ...overview.decks[0].toJson(),
+            'existing_deck_id': 12,
+            'rewrite': false,
+          },
+          {
+            ...overview.decks[1].toJson(),
+            'existing_deck_id': 0,
+            'rewrite': false,
+          },
+        ],
+      });
+      replies.add(reply(revised.encode()));
+      await store.addMessage(
+        courseId: course.id,
+        role: 'user',
+        kind: MessageKind.overviewRequest,
+        content: PlannerClient.revisedOverviewRequest,
+        text: '',
+      );
+      final (_, written) = await client().overview(
+        course: course,
+        history: await store.messages(course.id),
+        revision: true,
+      );
+      final format = (sent.single['output_config'] as Map)['format'] as Map;
+      final deckSchema =
+          (((format['schema'] as Map)['properties'] as Map)['decks']
+                  as Map)['items']
+              as Map;
+      expect(deckSchema['required'], contains('existing_deck_id'));
+      expect(written.decks[0].existingDeckId, 12);
+      expect(written.decks[1].isNew, isTrue);
+      expect(written.endDate, DateTime(2026, 11, 1));
+      expect(written.dailyGoal, 15);
     });
 
     test('the overview request carries the schema and is read back', () async {

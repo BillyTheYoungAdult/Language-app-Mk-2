@@ -3,9 +3,10 @@
 // comes first and is cached:
 //
 //   system  the deck-writing rules                          (same every deck)
-//   user    ① the course description + the words you already
-//             have in this language                          (same, cached)
-//           ② words already written for other decks           (grows)
+//   user    ① the course's brief + the words you already have
+//             in this language, outside the course           (same, cached)
+//           ② words already in the course (its other decks, and
+//             this one's learned words when it's rewritten)   (grows)
 //           ③ this deck: title, topic, about N words, mix, instructions
 //   format  {words: [{prompt, answer, kind, guess}]}
 //
@@ -30,13 +31,13 @@ You write one deck of a language course for a hands-free audio flashcard app. Fo
 
 Rules:
 - Write about the number of cards asked for. A few more or fewer is fine if it suits the topic.
-- Follow the course description and this deck's instructions: the learner's goal and level, the variety of the language, and how formal to be.
+- Follow the course brief and this deck's instructions: the learner's goal and level, the variety of the language, and how formal to be.
 - Never repeat a word or phrase from the lists of words they already have.
 - prompt: in the learner's own language, unambiguous. If a word could be translated several ways, add a short hint, e.g. "you (formal)" or "bank (of a river)".
 - answer: what a native speaker would naturally say. No brackets, notes, alternatives or transliteration.
 - Articles: only if the language has them. If it does, include the article with nouns (French "la cuisine", German "die Küche"). Many languages have none, e.g. Slovenian, Polish, Russian, Japanese, Chinese: never add one to them.
 - kind: "word" for a single word (with its article, if the language has articles), "phrase" for anything longer.
-- guess: from the course description, your best guess at whether the learner already knows it: "known", "rusty" (met before but needs practice) or "new". For a beginner, almost everything is "new".''';
+- guess: from the course brief, your best guess at whether the learner already knows it: "known", "rusty" (met before but needs practice) or "new". For a beginner, almost everything is "new".''';
 
   static const schema = {
     'type': 'object',
@@ -68,17 +69,19 @@ Rules:
 
   /// Writes [deck]. [yourLanguage] names the language of the prompts (e.g.
   /// "English (UK) (en-GB)"). [alreadyHave]: answers already in your decks
-  /// in this language; [otherDecks]: answers already written for the
-  /// course's other decks. Returns the reply and its words (blank ones and
-  /// repeats within the deck left out). Throws [AiException] with a message
-  /// for the user.
+  /// in this language, outside the course; [inCourse]: answers already in
+  /// the course (its other decks, and this deck's learned words when it's
+  /// rewritten). [count] is how many to write (the deck's target if not
+  /// given). Returns the reply and its words (blank ones and repeats within
+  /// the deck left out). Throws [AiException] with a message for the user.
   Future<(ClaudeReply, List<WordDraft>)> write({
     required CourseOverview overview,
     required CourseDeck deck,
     required String yourLanguage,
     required List<String> alreadyHave,
-    required List<String> otherDecks,
+    required List<String> inCourse,
     required EffortLevel effort,
+    int? count,
   }) async {
     final choice = effort.words;
     String list(List<String> words) =>
@@ -95,7 +98,7 @@ Rules:
               {
                 'type': 'text',
                 'text':
-                    'THE COURSE\n${overview.description}\n\n'
+                    'THE COURSE\n${overview.brief}\n\n'
                     'Language being learned: ${overview.languageName} '
                     '(${overview.languageCode})\n'
                     'Learner\'s own language: $yourLanguage\n\n'
@@ -107,14 +110,14 @@ Rules:
               {
                 'type': 'text',
                 'text':
-                    'WORDS IN THE COURSE\'S OTHER DECKS (don\'t repeat '
-                    'these)\n${list(otherDecks)}',
+                    'WORDS ALREADY IN THE COURSE (don\'t repeat these)\n'
+                    '${list(inCourse)}',
               },
               {
                 'type': 'text',
                 'text':
                     'THIS DECK\nTitle: ${deck.title}\nTopic: ${deck.topic}\n'
-                    'About ${deck.targetWords} cards\nMix: ${deck.mix}\n'
+                    'About ${count ?? deck.targetWords} cards\nMix: ${deck.mix}\n'
                     'Instructions: ${deck.instructions}',
               },
             ],

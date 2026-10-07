@@ -21,14 +21,15 @@ abstract class SourceFile {
 /// A card a source has produced but that isn't saved yet.
 class NewCard {
   NewCard({
-    required this.promptAudio,
-    required this.answerAudio,
+    this.promptAudio,
+    this.answerAudio,
     this.promptText,
     this.answerText,
   });
 
-  final SourceFile promptAudio;
-  final SourceFile answerAudio;
+  /// Both null for a text-only card (its audio is made later, by Generate).
+  final SourceFile? promptAudio;
+  final SourceFile? answerAudio;
   final String? promptText;
   final String? answerText;
 }

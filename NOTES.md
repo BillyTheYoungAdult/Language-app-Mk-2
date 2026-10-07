@@ -535,6 +535,8 @@ media session ─► AppAudioHandler.inputs ─► PressDetector ─► ButtonPr
 
 ## AI features: two apps from one codebase
 
+(Since "Courses in both apps" below, the line moved: **only what uses Claude** is AI-only now. Making audio, pronunciation grading, courses and notifications are in both apps, and both have the same Android permissions.)
+
 ### The two apps
 
 | | Plain app | AI app |
@@ -544,7 +546,8 @@ media session ─► AppAudioHandler.inputs ─► PressDetector ─► ButtonPr
 | Android flavor | `plain` (the default) | `ai` |
 | App ID | `com.will.vocab_trainer.plain` | `com.will.vocab_trainer` (your original install, so your decks carried over) |
 | Name | Vocab Trainer | Vocab Trainer AI |
-| Internet, microphone | No (Android won't allow them) | Yes |
+| Claude (Create with AI, Course planner) | No | Yes |
+| Azure (audio, grading), internet, microphone | Yes (since the courses rework) | Yes |
 
 Dev builds add `.debug` to the ID and " (dev)" to the name, as before. Both can be installed side by side.
 
@@ -572,21 +575,21 @@ You need two accounts, and to put their keys in `vocab_trainer/ai_keys.json`. Th
    - Create a **Speech** resource on the **Free (F0)** tier, in a region near you (e.g. UK South).
    - From its "Keys and Endpoint" page, paste **Key 1** as `AZURE_SPEECH_KEY` and the **region** as `AZURE_SPEECH_REGION`, written as in the portal's endpoint, e.g. `uksouth`.
    - The free tier gives about 500,000 characters of text-to-speech and 5 hours of speech recognition a month. It stops, rather than charging, when that runs out.
-3. **Restart the AI app** after editing the file: the keys are built in when the app starts from scratch, so hot reload won't pick them up. Settings → AI features shows "Key added" for each.
+3. **Restart the AI app** after editing the file: the keys are built in when the app starts from scratch, so hot reload won't pick them up. Settings shows "Key added" for each (Claude under AI features, Azure under Audio). The plain app needs the Azure key too: build it with the same file.
 
 Prices and allowances change; check them when you sign up. The keys end up inside every copy of the AI app you give out, so someone determined could dig them out. The limits above cap what that could cost. Before any public release, the keys move to a small server.
 
 ### Create with AI
 
 1. **Ask:** the language (the same picker as Import, Custom… included) and what you'd like, e.g. "20 kitchen words for a beginner".
-2. **Claude writes it.** The app sends Claude the request with a JSON schema (the API calls this "structured outputs"), which guarantees the reply is a clean list of prompt/answer pairs plus a deck name. (The first version forced Claude to fill in a "tool" instead; current models refuse that, with a 400 error.) Prompts are in **Your language** (Settings → AI features, English (UK) by default).
+2. **Claude writes it.** The app sends Claude the request with a JSON schema (the API calls this "structured outputs"), which guarantees the reply is a clean list of prompt/answer pairs plus a deck name. (The first version forced Claude to fill in a "tool" instead; current models refuse that, with a 400 error.) Prompts are in **Your language** (Settings → Audio, English (UK) by default).
 3. **Check it:** ✕ drops a pair. **Regenerate** asks again and shows Claude the old list so it writes a different one. **Change prompt** goes back with your request still there. **Import** carries on.
 4. **Audio:** Azure reads every prompt and answer aloud with a natural voice for each language. The free tier makes about 20 clips a minute, so a 20-word list (40 clips) takes about 2 minutes. When Azure says "too many requests", the app waits and carries on.
 5. **Saved** exactly like an import (same audio check, same folders), with the text kept and the cards marked `ai`.
 
 ### Pronunciation grading
 
-Turn on **Grade my pronunciation** in Settings → AI features. The first time, a pop-up explains how it works (listening, knowing you've finished, Azure's 0–100 score, the pass mark, your buttons winning) with **Turn it on** or **Not now**; then it asks for the microphone. The ⓘ beside the setting shows the same explanation any time. In a session:
+Turn on **Grade my pronunciation** in Settings → Pronunciation grading (both apps). The first time, a pop-up explains how it works (listening, knowing you've finished, Azure's 0–100 score, the pass mark, your buttons winning) with **Turn it on** or **Not now**; then it asks for the microphone. The ⓘ beside the setting shows the same explanation any time. In a session:
 
 | Moment | What happens |
 |---|---|
@@ -727,6 +730,8 @@ Three tables, created by the AI add-on (the plain app's database never has them)
 
 ## Course planner, stage 3: audio, and courses on Home
 
+(Reworked in the next section: courses, audio-making and the course screen moved into the core app, and "deck groups" were replaced by real courses.)
+
 ### What it does
 
 - **Generate** on a deck (in the course, or on the deck's screen) makes its audio. **Generate all** first asks "Make the audio for every deck?" with the number of decks and cards, the time (about 20 clips a minute on Azure's free tier) and the share of the monthly allowance; then it makes them one by one. While it runs, the button is **Stop generating**.
@@ -767,3 +772,70 @@ Three tables, created by the AI add-on (the plain app's database never has them)
 
 - `ai_courses` gains `on_home` (whether Add to Home screen has been pressed); the planner's tables upgrade to version 3.
 - `ai_course_decks` uses its `deck_id` (the real deck, once made) and four more statuses: waiting for audio, making audio, ready, audio failed. If you delete the real deck from Home, the course deck goes back to needing audio.
+
+## Courses in both apps, marks, progress and Edit course (stages 3b–5)
+
+The biggest change so far. The line between the two apps moved: **the AI app is the plain app plus everything that uses Claude**, and nothing else. So courses, making audio with Azure, pronunciation grading and notifications are now in the core, in both apps.
+
+### What it does
+
+- **Home:** one **Add** button (Import a deck, Import a course, Make a course, and in the AI app Create with AI). Courses are one tile each, with a coloured border and dot: purple finished, blue more than 10 words ahead, green on today's goal (or up to 10 ahead), amber below today's goal, red more than 3 days' worth behind. A course's decks aren't listed on their own.
+- **A course's screen:** a progress card (tap for the graph), About this course (ⓘ), **Learn** (the next words in course order, across decks) and **Review** (the course's due cards), **Generate all** / **Stop generating** while any deck needs audio, and the decks (each with its counts, or its audio state, or Generate). **⋮:** Edit title, Edit description, Pace and decks, Progress, Delete course, and in the AI app Edit course and Claude's brief.
+- **Off track:** opening a course that's red, after its first week, shows "You've fallen behind", with Edit course (AI app), Change the pace or end date, or Not now (asks again in 3 days).
+- **Make a course:** title, language, description, daily goal, end date, and decks from the ones you have in that language (reorder with ↑↓, or import one straight in). **Pace and decks** is the same form for an existing course; changing the pace starts the progress afresh from that day, so the colour reflects the new plan.
+- **Import a course:** a folder with a folder per deck, numbered for the order ("01 Greetings"), and optionally `about.txt` for the description. A deck folder is like Import a deck, except a CSV with **only** `prompt_text,answer_text` works too: its cards are text only, and Generate makes their audio.
+- **Cards can wait for their audio:** text-only cards can't be learned until Generate reads them aloud; the deck screen says how many are waiting. Each card is saved as soon as its audio is made, so **Stop keeps what's done**.
+- **Keep the next deck ready** (Settings → Audio, on): opening a course, learning from it, or adding it to Home quietly makes the audio for the deck you're on and the next one.
+- **Notifications:** asked for the first time audio is made; Settings → Notifications shows whether they're on and turns them on (or opens Android's page if it won't ask again).
+- **Marks** (each card's ⋮ on a deck screen): I know this (greyed out, never drilled, counts as learned), Practise this (its first answer is recorded as Hard), Don't know, Delete card. Claude's guesses come pre-ticked.
+- **Planner:** the title is a list of its courses; Edit title in ⋮; the overview has **About this course** (for you) and **Claude's brief** (for Claude) with ⓘ and ✎; after Accept, the course shows as on Home, with **Add to Home screen**, which moves it out of the planner.
+- **Edit course** (AI app): back to the planner with your progress report in the chat, Update overview, the revised plan (kept / rewritten / new / dropped), Accept changes.
+- **Create with AI** now saves the list straight away as a text-only deck and makes its audio in the background (no waiting on that screen).
+
+### Which file does what
+
+| File | Job |
+|---|---|
+| `lib/data/course_store.dart` | Core: courses' SQL: their decks and order, pace, progress counts, when each word was learned |
+| `lib/courses/course_progress.dart` | Core: the colour rules and the arithmetic behind them (pure Dart) |
+| `lib/ui/core_screens.dart` | Core: builds the screens and hands them what they need; add-ons see it as `CoreUi` |
+| `lib/ui/decks_screen.dart`, `course_screen.dart`, `progress_screen.dart` | Home, a course (`CourseView` is reused by the planner), the graph |
+| `lib/ui/course_form_screen.dart`, `course_import_screen.dart`, `lib/import/course_folder.dart` | Make a course / Pace and decks; Import a course |
+| `lib/ui/deck_screen.dart` | A deck: marks, greyed known cards, Generate, an add-on's header |
+| `lib/speech/azure_speech.dart`, `deck_audio.dart`, `audio_queue.dart` | Azure (moved from the AI folder); one deck's missing audio; the queue, Stop, keep the next deck ready |
+| `lib/scheduling/card_marks.dart` | I know this / Practise this / Don't know |
+| `lib/support/notifications.dart`, `MainActivity.kt` | The notifications permission (asked through Android code) |
+| `lib/grading/` | Pronunciation grading (moved from the AI folder), as a built-in add-on |
+| `lib/ai/planner/plan_actions.dart` | Accept, Add to Home, Edit course, Accept changes, Delete |
+| `lib/ai/planner/progress_report.dart` | The progress report Claude gets |
+| `lib/ai/planner/deck_header.dart` | The planner's part of a deck's screen: instructions, Edit deck, Rewrite |
+| `lib/ai/ai_add_on.dart` | Plugs the planner into the core's courses (notes, ⋮ items, deck header) |
+
+### Why courses moved, and how the AI part plugs in
+
+Once the plain app needed courses, keeping them in the AI folder would have meant two copies. So the core owns courses, and the AI add-on **decorates** them through a few hooks: a note under a deck while Claude is writing it (with Retry if it failed), items for a course's ⋮ menu (Edit course, Claude's brief), and a header on a deck's screen (its instructions, Edit deck, Rewrite). The planner shows a course it's still working on with the very same `CourseView` as Home, with its own header on top. In Python terms, it's a plugin adding entries to menus the framework already has, rather than the framework knowing about the plugin.
+
+### How a course's Learn session picks its words
+
+`newCardsInCourse` takes cards from the course's decks in order (`course_position`), each deck's cards in order, skipping cards with no audio and cards marked known, up to "cards per session". Before the session starts, "keep the next deck ready" makes sure the deck you're on and the next have their audio.
+
+### How Edit course talks to Claude
+
+1. **Edit course** writes the progress report (from the real data: reviews, marks, dates) and adds it to the chat as your turn, marked "progress report". The course's status becomes *replanning*.
+2. **Your next message** goes with it: the Messages API wants your turns and Claude's to alternate, so two of yours in a row are joined into one turn (each as its own block of text). A turn on its own is sent exactly as saved, so older chats are untouched.
+3. **The cache:** the whole chat is saved on the phone, so nothing is lost when you come back days later. Anthropic's cache lasts minutes, so that first request pays full price for the chat once; later ones are cached again.
+4. **Update overview** asks for a revised plan with a schema in which each deck names the existing deck it is (or 0 for new) and whether to rewrite it. It's saved as a **draft**, so the plan in use (and its brief) stays until you accept.
+5. **Accept changes** applies it. A rewrite deletes the deck's cards you haven't learned and has Claude write that many fewer words, listing the kept ones so they aren't repeated.
+
+### The saved data
+
+- Core database version 4: `courses`; decks gain `course_id`, `course_position`, `audio_queued`, `audio_error`; cards gain `mark` and `marked_at`. A text-only card has empty audio paths.
+- Planner version 4: `ai_courses` gains `course_id`, `title` and `draft_json`; its deck statuses are only about writing now. Your accepted courses were moved into the core when this version first opened (decks in order; words not voiced yet became text-only cards, with Claude's guesses as marks), and the planner's own word table was dropped.
+
+### Dart and Flutter ideas used here
+
+- **CustomPainter** (the graph): you get a canvas and draw lines and text yourself, like matplotlib's lower-level drawing calls, instead of using a charting package.
+- **A pop-up owns its text controller:** a `StatefulWidget` dialog creates its controller and disposes it when the dialog is gone. Disposing it as soon as the answer comes back breaks the closing animation (a test caught this).
+- **Popup menu values can't be null:** a menu item whose value is null counts as "nothing chosen", so the planner's list uses course ids, with -1 for New course.
+- **`typedef AiException = ServiceException`:** a second name for the same class, so the AI code kept its old name while the core uses the new one.
+- **`ValueNotifier` as a doorbell:** the AI add-on rings one when a deck is written; Home and course screens listen and reload.

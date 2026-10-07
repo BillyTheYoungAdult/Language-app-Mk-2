@@ -1,11 +1,15 @@
-// The settings screen. Every change is saved straight away. Add-ons can add
-// a section of their own at the end (the AI app's "AI features").
+// The settings screen. Every change is saved straight away. Add-ons add
+// sections of their own at the end (pronunciation grading; the AI app's
+// "AI features").
 
 import 'package:flutter/material.dart';
 
 import '../add_ons/add_on.dart';
+import '../data/languages.dart';
 import '../data/models.dart';
 import '../data/settings.dart';
+import '../speech/speech_keys.dart';
+import '../support/notifications.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({
@@ -13,6 +17,8 @@ class SettingsScreen extends StatelessWidget {
     required this.settings,
     required this.buildButtons,
     this.addOns = const [],
+    this.notifications = const AllowedNotifications(),
+    this.canMakeAudio = hasAzureKey,
   });
 
   final Settings settings;
@@ -23,6 +29,10 @@ class SettingsScreen extends StatelessWidget {
 
   /// Add-ons whose settings sections are shown at the end.
   final List<AddOn> addOns;
+  final NotificationAccess notifications;
+
+  /// Whether there's an Azure key, to make audio with.
+  final bool canMakeAudio;
 
   @override
   Widget build(BuildContext context) {
@@ -111,10 +121,99 @@ class SettingsScreen extends StatelessWidget {
               enabled: settings.workloadWarning,
               onChanged: settings.setWarningThreshold,
             ),
+            const SettingsHeading('Audio'),
+            ListTile(
+              title: const Text('Azure (reads cards aloud)'),
+              subtitle: Text(
+                canMakeAudio
+                    ? 'Key added'
+                    : 'No key yet: add it to ai_keys.json',
+              ),
+            ),
+            SettingsDropdown<String>(
+              title: 'Your language',
+              description: 'Cards\' prompts are read aloud in it.',
+              value: commonLanguages.any((o) => o.code == settings.yourLanguage)
+                  ? settings.yourLanguage
+                  : null,
+              options: {for (final o in commonLanguages) o.code: o.name},
+              onChanged: settings.setYourLanguage,
+            ),
+            SwitchListTile(
+              title: const Text('Keep the next deck ready'),
+              subtitle: const Text(
+                  'In a course, make the audio for the deck you\'re on and '
+                  'the next one in the background, so Learn never has to '
+                  'wait.'),
+              value: settings.keepNextDeckReady,
+              onChanged: settings.setKeepNextDeckReady,
+            ),
+            _NotificationsTile(access: notifications),
             for (final addOn in addOns) ?addOn.buildSettings(context),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Whether notifications are on; tapping asks for them, or (if Android
+/// won't ask again) opens Android's settings for this app.
+class _NotificationsTile extends StatefulWidget {
+  const _NotificationsTile({required this.access});
+
+  final NotificationAccess access;
+
+  @override
+  State<_NotificationsTile> createState() => _NotificationsTileState();
+}
+
+class _NotificationsTileState extends State<_NotificationsTile>
+    with WidgetsBindingObserver {
+  bool? _enabled;
+
+  @override
+  void initState() {
+    super.initState();
+    // Check again when you come back from Android's settings.
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    final enabled = await widget.access.enabled();
+    if (mounted) setState(() => _enabled = enabled);
+  }
+
+  Future<void> _turnOn() async {
+    if (!await widget.access.request()) await widget.access.openSettings();
+    await _check();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = _enabled;
+    return ListTile(
+      title: const Text('Notifications'),
+      subtitle: Text(switch (enabled) {
+        null => '…',
+        true => 'On: you can see how audio-making is going while the phone '
+            'is locked.',
+        false => 'Off. Tap to turn them on.',
+      }),
+      trailing: enabled == false ? const Icon(Icons.chevron_right) : null,
+      onTap: enabled == false ? _turnOn : null,
     );
   }
 }

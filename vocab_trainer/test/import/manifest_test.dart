@@ -71,6 +71,28 @@ void main() {
     );
   });
 
+  test('the text columns alone make text-only rows (audio made later)', () {
+    final parsed = parseManifest(
+      'prompt_text,answer_text\n'
+      'hello,bonjour\n'
+      ',merci\n',
+    );
+    expect(parsed.rows.single.textOnly, isTrue);
+    expect(parsed.rows.single.answerText, 'bonjour');
+    expect(parsed.problems, ['Row 3: prompt_text is blank.']);
+  });
+
+  test('a row with no files but both texts is text-only, among others', () {
+    final parsed = parseManifest(
+      'prompt_file,answer_file,prompt_text,answer_text\n'
+      'a.mp3,b.mp3,hello,bonjour\n'
+      ',,thanks,merci\n'
+      ',,,non\n',
+    );
+    expect([for (final r in parsed.rows) r.textOnly], [false, true]);
+    expect(parsed.problems, ['Row 4: no audio files, and not both texts.']);
+  });
+
   test('rejects an empty manifest', () {
     expect(() => parseManifest('\n\n'), throwsA(isA<ManifestFormatException>()));
   });

@@ -5,6 +5,18 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <!-- Azure's speech service, which reads cards aloud, is online. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Showing notifications (Android 13 and later asks you first; until an
+         app declares this, Android won't even let you switch them on). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Making audio with the screen off (WorkService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <!-- Pronunciation grading (and later voice commands): the microphone (the
+         record package asks for this too), and a microphone service so it
+         works with the screen locked (MicService). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <application
         android:label="${appName}${labelSuffix}"
         android:name="${applicationName}"
@@ -48,6 +60,16 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </receiver>
+        <!-- Keeps audio-making going with the screen off, with a
+             notification (WorkService.kt). -->
+        <service android:name=".WorkService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false"/>
+        <!-- Lets pronunciation grading hear you with the screen locked
+             (MicService.kt). -->
+        <service android:name=".MicService"
+            android:foregroundServiceType="microphone"
+            android:exported="false"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

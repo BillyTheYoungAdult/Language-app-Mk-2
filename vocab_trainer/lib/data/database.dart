@@ -16,7 +16,9 @@ import 'models.dart';
 /// 1: decks, cards, reviews (step 2).
 /// 2: FSRS columns on cards, and a settings table (step 5).
 /// 3: decks.in_review_all, to leave a deck out of "Review".
-const schemaVersion = 3;
+/// 4: courses; decks in a course, and waiting for their audio; card marks
+///    (I know this / Practise this).
+const schemaVersion = 4;
 
 /// Opens (creating or upgrading if needed) the app's database.
 ///
@@ -43,6 +45,7 @@ Future<Database> openAppDatabase({
         await createSchemaVersion1(db);
         await _upgradeToVersion2(db);
         await _upgradeToVersion3(db);
+        await _upgradeToVersion4(db);
       },
       // An existing database from an older app version: apply each step it
       // hasn't had yet. sqflite runs this inside a transaction, so a failed
@@ -50,6 +53,7 @@ Future<Database> openAppDatabase({
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToVersion2(db);
         if (oldVersion < 3) await _upgradeToVersion3(db);
+        if (oldVersion < 4) await _upgradeToVersion4(db);
       },
     ),
   );
@@ -117,6 +121,46 @@ Future<void> _upgradeToVersion2(Database db) async {
 /// decks start included.
 Future<void> _upgradeToVersion3(Database db) => db.execute(
     'ALTER TABLE decks ADD COLUMN in_review_all INTEGER NOT NULL DEFAULT 1');
+
+/// Courses, and what goes with them:
+/// - a course: a set of decks to learn in order, with a pace and an end
+///   date, shown on Home as one tile;
+/// - each deck's course and place in it, and whether it's waiting for its
+///   audio (or failed to get it);
+/// - each card's mark: I know this (never drilled, counts as learned) or
+///   Practise this (its first answer is recorded as Hard).
+///
+/// A card can now exist before its audio: its audio paths are empty ('')
+/// until Generate reads it aloud (VocabCard.hasAudio).
+Future<void> _upgradeToVersion4(Database db) async {
+  await db.execute('''
+    CREATE TABLE courses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      language_code TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      on_home INTEGER NOT NULL DEFAULT 1,
+      daily_goal REAL,
+      end_date TEXT,
+      base_date TEXT,
+      base_learned INTEGER NOT NULL DEFAULT 0,
+      snoozed_until TEXT,
+      created_at TEXT NOT NULL
+    )''');
+  for (final column in [
+    'course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL',
+    'course_position INTEGER NOT NULL DEFAULT 0',
+    // 0, or when it was queued (milliseconds), so decks are made in turn.
+    'audio_queued INTEGER NOT NULL DEFAULT 0',
+    'audio_error TEXT',
+  ]) {
+    await db.execute('ALTER TABLE decks ADD COLUMN $column');
+  }
+  await db.execute('CREATE INDEX decks_course_id ON decks(course_id)');
+  for (final column in ['mark TEXT', 'marked_at TEXT']) {
+    await db.execute('ALTER TABLE cards ADD COLUMN $column');
+  }
+}
 
 /// Replays every logged review through FSRS, in order, to work out each
 /// card's schedule. This is why CLAUDE.md says to log every review from day

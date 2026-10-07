@@ -22,6 +22,12 @@ class LocalFolder implements FolderAccess {
         await for (final entity in directory.list())
           if (entity is File) _LocalFile(entity),
       ];
+
+  @override
+  Future<List<FolderAccess>> listFolders() async => [
+        await for (final entity in directory.list())
+          if (entity is Directory) LocalFolder(entity),
+      ];
 }
 
 class _LocalFile implements SourceFile {

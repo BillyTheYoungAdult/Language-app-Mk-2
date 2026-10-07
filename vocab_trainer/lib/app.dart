@@ -10,24 +10,31 @@ import 'package:path_provider/path_provider.dart';
 import 'add_ons/add_on.dart';
 import 'audio/app_audio_handler.dart';
 import 'data/card_store.dart';
+import 'data/course_store.dart';
 import 'data/database.dart';
 import 'data/deck_library.dart';
 import 'data/settings.dart';
+import 'grading/grading_add_on.dart';
 import 'import/audio_check.dart';
 import 'probe/probe_log.dart';
-import 'probe/probe_screen.dart';
+import 'scheduling/card_marks.dart';
 import 'scheduling/card_scheduler.dart';
 import 'scheduling/study_queues.dart';
 import 'session/review_recorder.dart';
-import 'ui/buttons_screen.dart';
-import 'ui/decks_screen.dart';
+import 'speech/audio_queue.dart';
+import 'speech/azure_speech.dart';
+import 'speech/deck_audio.dart';
+import 'speech/speech_keys.dart';
+import 'support/background_work.dart';
+import 'support/notifications.dart';
+import 'ui/core_screens.dart';
 import 'ui/home_tabs.dart';
-import 'ui/session_screen.dart';
-import 'ui/settings_screen.dart';
 import 'ui/workload_warning.dart';
 
 /// Starts the app. [flavor] is the Android flavor this starting file belongs
 /// to ('plain' or 'ai'), checked against the one it was built with.
+/// [addOns] are the version's own extras (the AI app's); pronunciation
+/// grading, which both have, is added here.
 // `async` + `await` work as in Python's asyncio: this waits for the audio
 // service, the database and the settings before drawing anything.
 Future<void> runVocabApp({
@@ -68,97 +75,82 @@ Future<void> runVocabApp({
     root: await getApplicationDocumentsDirectory(),
     audioChecker: PlayerAudioChecker(),
   );
-
-  for (final addOn in addOns) {
-    await addOn.start(AppServices(library: library, settings: settings));
-  }
-
-  runApp(
-    VocabTrainerApp(
-      handler: handler,
-      library: library,
-      settings: settings,
-      queues: StudyQueues(store: store, settings: settings),
-      guard: WorkloadGuard(store: store, settings: settings),
-      reviews: ReviewService(store, CardScheduler()),
-      log: ProbeLog(),
-      addOns: addOns,
-    ),
-  );
-}
-
-/// Creates every screen and hands each one only what it needs.
-class VocabTrainerApp extends StatelessWidget {
-  const VocabTrainerApp({
-    super.key,
-    required this.handler,
-    required this.library,
-    required this.settings,
-    required this.queues,
-    required this.guard,
-    required this.reviews,
-    required this.log,
-    required this.addOns,
-  });
-
-  final AppAudioHandler handler;
-  final DeckLibrary library;
-  final Settings settings;
-  final StudyQueues queues;
-  final WorkloadGuard guard;
-  final ReviewService reviews;
-
-  /// The probe's log. Kept here so it survives leaving the probe screen.
-  final ProbeLog log;
-
-  /// The add-ons this version of the app runs with (none for the plain app).
-  final List<AddOn> addOns;
-
-  Widget _buildButtons(BuildContext context) => ButtonsScreen(
+  final courses = CourseStore(store.database);
+  final scheduler = CardScheduler();
+  final marks = CardMarks(store, scheduler);
+  // One connection to Azure, shared by audio-making and grading. Null
+  // without its key (ai_keys.json).
+  final azure = hasAzureKey
+      ? AzureSpeech(key: azureSpeechKey, region: azureSpeechRegion)
+      : null;
+  final audio = AudioQueue(
+    store: store,
+    courses: courses,
+    maker: azure == null
+        ? null
+        : DeckAudioMaker(
+            azure: azure,
+            library: library,
+            settings: settings,
+            marks: marks,
+          ),
     settings: settings,
-    handler: handler,
-    actions: addOns.controls,
+    work: AndroidBackgroundWork(),
   );
 
-  @override
-  Widget build(BuildContext context) {
-    final tabs = [for (final addOn in addOns) ...addOn.tabs];
-    final home = _buildHome();
-    return MaterialApp(
-      title: 'Vocab trainer',
-      theme: ThemeData(colorScheme: .fromSeed(seedColor: Colors.deepPurple)),
-      // The navigation bar only appears when an add-on brings a tab.
-      home: tabs.isEmpty ? home : HomeTabs(home: home, tabs: tabs),
+  final allAddOns = [GradingAddOn(), ...addOns];
+  final tabs = HomeTabsController();
+  final screens = CoreScreens(
+    handler: handler,
+    library: library,
+    settings: settings,
+    courses: courses,
+    queues: StudyQueues(store: store, settings: settings),
+    guard: WorkloadGuard(store: store, settings: settings),
+    reviews: ReviewService(store, scheduler),
+    marks: marks,
+    audio: audio,
+    notifications: AndroidNotificationAccess(),
+    log: ProbeLog(),
+    addOns: allAddOns,
+    tabs: tabs,
+  );
+
+  for (final addOn in allAddOns) {
+    await addOn.start(
+      AppServices(
+        library: library,
+        settings: settings,
+        courses: courses,
+        audio: audio,
+        marks: marks,
+        notifications: screens.notifications,
+        azure: azure,
+        ui: screens,
+        tabs: tabs,
+      ),
     );
   }
 
-  Widget _buildHome() => DecksScreen(
-    library: library,
-    queues: queues,
-    guard: guard,
-    settings: settings,
-    homeActions: [for (final addOn in addOns) ...addOn.homeActions],
-    deckGroups: addOns.isEmpty
-        ? null
-        : () async => [for (final addOn in addOns) ...await addOn.deckGroups()],
-    changes: Listenable.merge([for (final addOn in addOns) addOn.homeChanges]),
-    buildProbe: (_) => ProbeScreen(log: log, handler: handler),
-    buildSettings: (_) => SettingsScreen(
-      settings: settings,
-      buildButtons: _buildButtons,
-      addOns: addOns,
-    ),
-    buildButtons: _buildButtons,
-    buildSession: (plan, cards) => SessionScreen(
-      plan: plan,
-      cards: cards,
-      library: library,
-      handler: handler,
-      settings: settings,
-      recorder: reviews,
-      queues: queues,
-      guard: guard,
-      addOns: addOns,
-    ),
-  );
+  runApp(VocabTrainerApp(screens: screens));
+}
+
+class VocabTrainerApp extends StatelessWidget {
+  const VocabTrainerApp({super.key, required this.screens});
+
+  final CoreScreens screens;
+
+  @override
+  Widget build(BuildContext context) {
+    final tabs = [for (final addOn in screens.addOns) ...addOn.tabs];
+    final home = screens.home();
+    return MaterialApp(
+      title: 'Vocab trainer',
+      theme: ThemeData(colorScheme: .fromSeed(seedColor: Colors.deepPurple)),
+      // The navigation bar appears once there's a tab besides Home.
+      home: tabs.isEmpty
+          ? home
+          : HomeTabs(home: home, tabs: tabs, controller: screens.tabs),
+    );
+  }
 }

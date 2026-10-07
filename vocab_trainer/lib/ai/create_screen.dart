@@ -1,23 +1,25 @@
-// "Create with AI": ask for a word list, check what Claude wrote, then make
-// the audio and save it as a deck.
+// "Create with AI": ask for a word list, check what Claude wrote, then save
+// it as a deck.
 //
-//   asking       language + request → "Write my list"
-//   writing      Claude is writing…
-//   checking     the list, with ✕ on each pair; Import / Regenerate /
-//                Change prompt
-//   makingAudio  Azure reads each prompt and answer aloud (Cancel stops it
-//                and saves nothing)
-//   done         what was saved
+//   asking    language + request → "Write my list"
+//   writing   Claude is writing…
+//   checking  the list, with ✕ on each pair; Import / Regenerate / Change
+//             prompt
+//   done      saved as a deck of text-only cards; Azure reads them aloud in
+//             the background (like Generate on any deck), and the deck can
+//             be learned as soon as that's done
 
 import 'package:flutter/material.dart';
 
+import '../add_ons/add_on.dart';
+import '../data/card_store.dart';
 import '../data/deck_library.dart';
+import '../data/models.dart';
 import '../data/settings.dart';
+import '../speech/audio_estimate.dart';
+import '../speech/azure_speech.dart' show speechLocale;
 import '../ui/language_picker.dart';
 import 'ai_keys.dart';
-import 'ai_settings.dart';
-import 'audio_maker.dart';
-import 'azure_speech.dart' show speechLocale;
 import 'claude_client.dart';
 
 class CreateWithAiScreen extends StatefulWidget {
@@ -25,26 +27,28 @@ class CreateWithAiScreen extends StatefulWidget {
     super.key,
     required this.library,
     required this.settings,
-    required this.aiSettings,
     required this.claude,
-    required this.audio,
+    required this.ui,
+    required this.canMakeAudio,
   });
 
   final DeckLibrary library;
   final Settings settings;
-  final AiSettings aiSettings;
 
   /// Null without a Claude key (the screen says so).
   final ClaudeClient? claude;
 
-  /// Null without an Azure key.
-  final AudioMaker? audio;
+  /// Makes the deck's audio in the background.
+  final CoreUi ui;
+
+  /// False without an Azure key.
+  final bool canMakeAudio;
 
   @override
   State<CreateWithAiScreen> createState() => _CreateWithAiScreenState();
 }
 
-enum _Stage { asking, writing, checking, makingAudio, done }
+enum _Stage { asking, writing, checking, done }
 
 class _CreateWithAiScreenState extends State<CreateWithAiScreen> {
   final _language = TextEditingController();
@@ -55,11 +59,8 @@ class _CreateWithAiScreenState extends State<CreateWithAiScreen> {
   List<VocabPair> _pairs = [];
   String? _error;
 
-  /// Audio progress: clips made so far, out of [_clips].
-  int _made = 0;
-  int _clips = 0;
-  bool _cancelled = false;
-  ImportResult? _result;
+  /// How many cards were saved.
+  int _saved = 0;
 
   @override
   void initState() {
@@ -108,7 +109,7 @@ class _CreateWithAiScreenState extends State<CreateWithAiScreen> {
       final list = await claude.writeList(
         request: _request.text.trim(),
         language: _describe(code),
-        yourLanguage: _describe(widget.aiSettings.yourLanguage),
+        yourLanguage: _describe(widget.settings.yourLanguage),
         notThese: notThese,
       );
       if (!mounted) return;
@@ -126,47 +127,26 @@ class _CreateWithAiScreenState extends State<CreateWithAiScreen> {
     }
   }
 
+  /// Saves the list as a deck of text-only cards, and starts making its
+  /// audio in the background.
   Future<void> _import() async {
-    final audio = widget.audio;
-    if (audio == null) {
-      setState(
-        () => _error =
-            'Add your Azure key to ai_keys.json to make '
-            'the audio (see NOTES.md, "AI: accounts and keys").',
-      );
-      return;
-    }
     final pairs = List.of(_pairs);
+    final deckId = await widget.library.createTextDeck(
+      name: _deckName.text.trim(),
+      languageCode: _code!,
+      origin: CardOrigin.ai,
+      cards: [
+        for (final p in pairs)
+          NewCardRow(promptText: p.prompt, answerText: p.answer),
+      ],
+    );
+    final deck = await widget.library.store.deck(deckId);
+    if (!mounted) return;
     setState(() {
-      _stage = _Stage.makingAudio;
-      _error = null;
-      _made = 0;
-      _clips = pairs.length * 2;
-      _cancelled = false;
+      _saved = pairs.length;
+      _stage = _Stage.done;
     });
-    try {
-      final result = await audio.makeDeck(
-        name: _deckName.text.trim(),
-        languageCode: _code!,
-        yourLanguage: widget.aiSettings.yourLanguage,
-        cards: [for (final p in pairs) (prompt: p.prompt, answer: p.answer)],
-        onClip: (made, _) {
-          if (mounted) setState(() => _made = made);
-        },
-        stopped: () => _cancelled || !mounted,
-      );
-      if (result == null || !mounted) return; // Cancelled.
-      setState(() {
-        _result = result;
-        _stage = _Stage.done;
-      });
-    } on Exception catch (e) {
-      if (!mounted || _cancelled) return;
-      setState(() {
-        _error = e is AiException ? e.message : 'Couldn\'t save the deck: $e';
-        _stage = _Stage.checking;
-      });
-    }
+    if (deck != null) await widget.ui.generate(context, [deck]);
   }
 
   @override
@@ -177,7 +157,6 @@ class _CreateWithAiScreenState extends State<CreateWithAiScreen> {
         _Stage.asking => _buildAsking(context),
         _Stage.writing => _busy('Claude is writing your list…'),
         _Stage.checking => _buildChecking(context),
-        _Stage.makingAudio => _buildMakingAudio(context),
         _Stage.done => _buildDone(context),
       },
     );
@@ -219,8 +198,8 @@ class _CreateWithAiScreenState extends State<CreateWithAiScreen> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Prompts will be in ${_describe(widget.aiSettings.yourLanguage)} '
-          '(Settings → AI features).',
+          'Prompts will be in ${_describe(widget.settings.yourLanguage)} '
+          '(Settings → Your language).',
           style: Theme.of(context).textTheme.bodySmall,
         ),
         const SizedBox(height: 16),
@@ -326,57 +305,27 @@ class _CreateWithAiScreenState extends State<CreateWithAiScreen> {
     );
   }
 
-  Widget _buildMakingAudio(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'Making the audio: $_made of $_clips',
-            style: Theme.of(context).textTheme.titleMedium,
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 16),
-          LinearProgressIndicator(value: _clips == 0 ? null : _made / _clips),
-          const SizedBox(height: 16),
-          const Text(
-            'Azure\'s free tier makes about 20 clips a minute, so this can '
-            'take a while. Keep this screen open.',
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 24),
-          OutlinedButton(
-            onPressed: () => setState(() {
-              _cancelled = true;
-              _stage = _Stage.checking;
-            }),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildDone(BuildContext context) {
-    final result = _result!;
-    final made = result.importedCount;
+    final (:minutes, share: _) = audioEstimate(_saved);
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         Text(
-          made == 0
-              ? 'Nothing could be saved.'
-              : 'Created "${_deckName.text.trim()}" with $made '
-                    'card${made == 1 ? '' : 's'}.',
+          'Created "${_deckName.text.trim()}" with $_saved '
+          'card${_saved == 1 ? '' : 's'}.',
           style: Theme.of(context).textTheme.titleMedium,
         ),
-        if (result.problems.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          Text('Skipped:', style: Theme.of(context).textTheme.titleSmall),
-          for (final problem in result.problems) Text('• $problem'),
-        ],
+        const SizedBox(height: 8),
+        Text(
+          widget.canMakeAudio
+              ? 'Its audio is being made now (about $minutes '
+                    'minute${minutes == 1 ? '' : 's'}; it carries on with the '
+                    'screen off). The deck is on Home, and can be learned as '
+                    'soon as its audio is done.'
+              : 'Add your Azure key to ai_keys.json to make its audio (see '
+                    'NOTES.md, "AI: accounts and keys"), then press Generate '
+                    'on the deck.',
+        ),
         const SizedBox(height: 16),
         FilledButton(
           onPressed: () => Navigator.of(context).pop(),

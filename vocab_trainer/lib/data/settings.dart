@@ -37,6 +37,11 @@ class Settings extends ChangeNotifier {
   static const _continuousKey = 'continuous_review';
   static const _homeLanguageKey = 'home_language';
   static const _customLanguagesKey = 'custom_languages';
+  static const _yourLanguageKey = 'your_language';
+  // Where the AI app kept it before it moved here.
+  static const _oldYourLanguageKey = 'ai_your_language';
+  static const _keepNextDeckReadyKey = 'keep_next_deck_ready';
+  static const _notificationsAskedKey = 'notifications_asked';
 
   static const defaultThreshold = debugLowWarningThreshold ? 5 : 50;
 
@@ -67,6 +72,13 @@ class Settings extends ChangeNotifier {
     s._customLanguages = _decodeLanguages(
       await store.getSetting(_customLanguagesKey),
     );
+    s._yourLanguage = await store.getSetting(_yourLanguageKey) ??
+        await store.getSetting(_oldYourLanguageKey) ??
+        'en-GB';
+    s._keepNextDeckReady =
+        (await store.getSetting(_keepNextDeckReadyKey)) != 'false';
+    s._notificationsAsked =
+        (await store.getSetting(_notificationsAskedKey)) == 'true';
     return s;
   }
 
@@ -98,6 +110,9 @@ class Settings extends ChangeNotifier {
   bool _continuousReview = false;
   String? _homeLanguage;
   Map<String, String> _customLanguages = const {};
+  String _yourLanguage = 'en-GB';
+  bool _keepNextDeckReady = true;
+  bool _notificationsAsked = false;
 
   // Not saved: they only last until the app is closed.
   int _reviewAllInARow = 0;
@@ -152,6 +167,18 @@ class Settings extends ChangeNotifier {
   /// Languages added with "Custom…" when importing, {code: name}, e.g.
   /// {gd: Scottish Gaelic, qaa: Klingon} (qaa is a made-up code).
   Map<String, String> get customLanguages => _customLanguages;
+
+  /// The language you know (e.g. `en-GB`): cards' prompts are read aloud in
+  /// it (and, in the AI app, written in it).
+  String get yourLanguage => _yourLanguage;
+
+  /// When on, the app makes the audio for the deck you're learning and the
+  /// one after it, so Learn never has to wait.
+  bool get keepNextDeckReady => _keepNextDeckReady;
+
+  /// Whether the app has asked for permission to show notifications (it
+  /// asks once, the first time it makes audio).
+  bool get notificationsAsked => _notificationsAsked;
 
   /// Counts "Review" sessions (the home screen's, over a whole language)
   /// started in a row, for the continuous-mode offer. Any other kind of
@@ -213,6 +240,15 @@ class Settings extends ChangeNotifier {
 
   Future<void> setHomeLanguage(String value) =>
       _save(_homeLanguageKey, value, () => _homeLanguage = value);
+
+  Future<void> setYourLanguage(String value) =>
+      _save(_yourLanguageKey, value, () => _yourLanguage = value);
+
+  Future<void> setKeepNextDeckReady(bool value) =>
+      _save(_keepNextDeckReadyKey, value, () => _keepNextDeckReady = value);
+
+  Future<void> markNotificationsAsked() =>
+      _save(_notificationsAskedKey, true, () => _notificationsAsked = true);
 
   /// Remembers a language added with "Custom…" (or renames it, if the code
   /// is already there).

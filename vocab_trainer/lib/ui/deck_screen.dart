@@ -1,6 +1,9 @@
-// One deck: Review and Learn buttons with their counts, and the deck's cards
-// with play buttons, last result and when each is due. Also where a deck is
-// deleted.
+// One deck: Review and Learn buttons with their counts, its audio (Generate
+// when cards are waiting for it), and its cards with play buttons, last
+// results and when each is due. Each card's ⋮ menu marks it I know this /
+// Practise this / Don't know, or deletes it; known cards are greyed out.
+// Also where a deck is deleted. Add-ons can put something at the top (the AI
+// app's planner: the deck's instructions, Edit deck and Rewrite).
 
 import 'dart:async';
 
@@ -9,87 +12,103 @@ import 'package:fsrs/fsrs.dart' show Rating;
 import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
 
-import '../data/deck_library.dart';
 import '../data/languages.dart';
 import '../data/models.dart';
-import '../data/settings.dart';
 import '../scheduling/study_queues.dart';
+import 'core_screens.dart';
 import 'due_label.dart';
-import 'start_session.dart';
-import 'workload_warning.dart';
 
 class DeckScreen extends StatefulWidget {
-  const DeckScreen({
-    super.key,
-    required this.library,
-    required this.queues,
-    required this.guard,
-    required this.settings,
-    required this.deck,
-    required this.buildButtons,
-    required this.buildSession,
-  });
+  const DeckScreen({super.key, required this.screens, required this.deck});
 
-  final DeckLibrary library;
-  final StudyQueues queues;
-  final WorkloadGuard guard;
-  final Settings settings;
+  final CoreScreens screens;
   final Deck deck;
-  final WidgetBuilder buildButtons;
-  final SessionBuilder buildSession;
 
   @override
   State<DeckScreen> createState() => _DeckScreenState();
 }
 
-/// The deck's cards, each card's review history ({card id: ratings, oldest
-/// first}), how many are due for review, and how many are left to learn.
+/// The deck as it is now, its cards, each card's review history ({card id:
+/// ratings, oldest first}), the cards answered in a session, how many are
+/// due for review, and how many are left to learn.
 ///
-/// `(A, B, C, D)` is a Dart *record*: a small fixed group of values, like a
+/// `(A, B, ...)` is a Dart *record*: a small fixed group of values, like a
 /// Python tuple, with types checked by the compiler.
 typedef _DeckData = (
+  Deck deck,
   List<VocabCard> cards,
   Map<int, List<int>> history,
+  Set<int> answered,
   int due,
   int toLearn,
 );
 
+/// What a card's ⋮ menu can do.
+enum _CardChoice { known, practise, dontKnow, drillAgain, delete }
+
 class _DeckScreenState extends State<DeckScreen> {
+  CoreScreens get _screens => widget.screens;
   late Future<_DeckData> _data = _load();
 
   /// Whether the home screen's Review includes this deck.
   late bool _inReviewAll = widget.deck.inReviewAll;
 
+  @override
+  void initState() {
+    super.initState();
+    _screens.changes.addListener(_reload);
+    // Redraw on each clip made, for the progress line.
+    _screens.audio.addListener(_redraw);
+  }
+
   Future<_DeckData> _load() async {
-    final store = widget.library.store;
+    final store = _screens.library.store;
     final id = widget.deck.id;
     return (
+      await store.deck(id) ?? widget.deck,
       await store.cardsInDeck(id),
       await store.reviewHistory(id),
-      await widget.queues.dueCount(deckId: id),
-      await widget.queues.newCount(id),
+      await store.answeredCards(id),
+      await _screens.queues.dueCount(deckId: id),
+      await _screens.queues.newCount(id),
     );
+  }
+
+  void _reload() {
+    if (!mounted) return;
+    // Braces, not `=>`: setState refuses callbacks that return a Future.
+    setState(() {
+      _data = _load();
+    });
+  }
+
+  void _redraw() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _setInReviewAll(bool value) async {
     setState(() => _inReviewAll = value);
-    await widget.library.store.setDeckInReviewAll(widget.deck.id, value);
+    await _screens.library.store.setDeckInReviewAll(widget.deck.id, value);
   }
 
-  /// A simple player just for previewing. The session player plays through
-  /// audio_service instead, so it keeps going when locked.
-  final _player = AudioPlayer();
+  /// A simple player just for previewing, made the first time you press
+  /// play. The session player plays through audio_service instead, so it
+  /// keeps going when locked.
+  AudioPlayer? _player;
 
   @override
   void dispose() {
-    _player.dispose();
+    _screens.changes.removeListener(_reload);
+    _screens.audio.removeListener(_redraw);
+    _player?.dispose();
     super.dispose();
   }
 
   Future<void> _play(String relativePath) async {
+    final player = _player ??= AudioPlayer();
     try {
-      await _player.setFilePath(widget.library.audioFile(relativePath).path);
-      unawaited(_player.play());
+      await player.setFilePath(_screens.library.audioFile(relativePath).path);
+      unawaited(player.play());
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -98,23 +117,10 @@ class _DeckScreenState extends State<DeckScreen> {
   }
 
   Future<void> _start(SessionPlan plan) async {
-    await _player.stop(); // Don't let a preview overlap the session.
+    await _player?.stop(); // Don't let a preview overlap the session.
     if (!mounted) return;
-    await startSession(
-      context,
-      plan: plan,
-      queues: widget.queues,
-      guard: widget.guard,
-      settings: widget.settings,
-      buildButtons: widget.buildButtons,
-      buildSession: widget.buildSession,
-    );
-    // Reload to show the session's grades. Braces, not `=>` (see NOTES.md).
-    if (mounted) {
-      setState(() {
-        _data = _load();
-      });
-    }
+    await _screens.startSession(context, plan);
+    _reload();
   }
 
   Future<void> _confirmDelete() async {
@@ -137,8 +143,23 @@ class _DeckScreenState extends State<DeckScreen> {
       ),
     );
     if (confirmed != true) return;
-    await widget.library.deleteDeck(widget.deck.id);
+    await _screens.library.deleteDeck(widget.deck.id);
     if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _choose(VocabCard card, bool answered, _CardChoice choice) async {
+    final marks = _screens.marks;
+    switch (choice) {
+      case _CardChoice.known:
+        await marks.set(card, CardMark.known, answered: answered);
+      case _CardChoice.practise:
+        await marks.set(card, CardMark.practise, answered: answered);
+      case _CardChoice.dontKnow || _CardChoice.drillAgain:
+        await marks.set(card, null, answered: answered);
+      case _CardChoice.delete:
+        await _screens.library.deleteCard(card);
+    }
+    _reload();
   }
 
   @override
@@ -161,79 +182,151 @@ class _DeckScreenState extends State<DeckScreen> {
           if (data == null) {
             return const Center(child: CircularProgressIndicator());
           }
-          // Unpack the record, like `a, b, c, d = values` in Python.
-          final (cards, history, due, toLearn) = data;
-          final deck = widget.deck;
+          // Unpack the record, like `a, b, c = values` in Python.
+          final (deck, cards, history, answered, due, toLearn) = data;
           final now = DateTime.now();
+          final headers = [
+            for (final addOn in _screens.addOns)
+              ?addOn.buildDeckHeader(context, deck),
+          ];
           return ListView.separated(
-            // One extra item at the top: the Review and Learn buttons, and
-            // the "Include in Review" switch.
+            // One extra item at the top: the buttons, the audio and the
+            // "Include in Review" switch.
             itemCount: cards.length + 1,
             separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (context, i) => i == 0
-                ? Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: FilledButton(
-                                onPressed: due == 0
-                                    ? null
-                                    : () => _start(SessionPlan.review(
-                                        deckId: deck.id, title: deck.name)),
-                                child: Text('Review · $due due'),
-                              ),
+            itemBuilder: (context, i) {
+              if (i == 0) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ...headers,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: due == 0
+                                  ? null
+                                  : () => _start(SessionPlan.review(
+                                      deckId: deck.id, title: deck.name)),
+                              child: Text('Review · $due due'),
                             ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: FilledButton.tonal(
-                                onPressed: toLearn == 0
-                                    ? null
-                                    : () => _start(SessionPlan.learn(
-                                        deckId: deck.id,
-                                        language:
-                                            baseLanguage(deck.languageCode),
-                                        title: deck.name)),
-                                child: Text('Learn · $toLearn'),
-                              ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: FilledButton.tonal(
+                              onPressed: toLearn == 0
+                                  ? null
+                                  : () => _start(SessionPlan.learn(
+                                      deckId: deck.id,
+                                      language:
+                                          baseLanguage(deck.languageCode),
+                                      title: deck.name)),
+                              child: Text('Learn · $toLearn'),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                      SwitchListTile(
-                        dense: true,
-                        title: const Text('Include in Review'),
-                        subtitle: const Text(
-                            'The home screen\'s Review button covers this '
-                            'deck. Off: review it from here only.'),
-                        value: _inReviewAll,
-                        onChanged: _setInReviewAll,
-                      ),
-                    ],
-                  )
-                : _CardTile(
-                    card: cards[i - 1],
-                    history: history[cards[i - 1].id] ?? const [],
-                    dueLabel: describeDue(cards[i - 1].schedule, now),
-                    onPlay: _play,
-                  ),
+                    ),
+                    if (deck.needsAudio) _buildAudio(context, deck),
+                    SwitchListTile(
+                      dense: true,
+                      title: const Text('Include in Review'),
+                      subtitle: const Text(
+                          'The home screen\'s Review button covers this '
+                          'deck. Off: review it from here only.'),
+                      value: _inReviewAll,
+                      onChanged: _setInReviewAll,
+                    ),
+                  ],
+                );
+              }
+              final card = cards[i - 1];
+              final wasAnswered = answered.contains(card.id);
+              return _CardTile(
+                card: card,
+                history: history[card.id] ?? const [],
+                answered: wasAnswered,
+                dueLabel: card.isKnown
+                    ? 'known'
+                    : !card.hasAudio
+                        ? 'no audio yet'
+                        : describeDue(card.schedule, now),
+                onPlay: _play,
+                onChoose: (choice) => _choose(card, wasAnswered, choice),
+              );
+            },
           );
         },
+      ),
+    );
+  }
+
+  /// Cards waiting for their audio: Generate, or how it's going.
+  Widget _buildAudio(BuildContext context, Deck deck) {
+    final theme = Theme.of(context);
+    final audio = _screens.audio;
+    final making = audio.currentDeckId == deck.id;
+    final n = deck.withoutAudio;
+    final failed = deck.audioError != null && !deck.audioQueued;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (making) ...[
+            LinearProgressIndicator(
+              value: audio.clipsTotal == 0
+                  ? null
+                  : audio.clipsMade / audio.clipsTotal,
+            ),
+            const SizedBox(height: 4),
+            Text('Making the audio: ${audio.clipsMade} of '
+                '${audio.clipsTotal} clips'),
+          ] else if (deck.audioQueued)
+            const Text('Waiting for its turn to get audio…')
+          else ...[
+            Text(
+              '$n card${n == 1 ? ' has' : 's have'} no audio yet, so '
+              '${n == 1 ? 'it' : 'they'} can\'t be learned.',
+            ),
+            if (failed)
+              Text(
+                'Last time: ${deck.audioError}',
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            const SizedBox(height: 4),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.graphic_eq),
+              label: Text(failed ? 'Try the audio again' : 'Generate audio'),
+              onPressed: audio.canMakeAudio
+                  ? () => _screens.generate(context, [deck])
+                  : null,
+            ),
+            if (!audio.canMakeAudio)
+              Text(
+                'Add your Azure key to ai_keys.json to make the audio.',
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+          ],
+        ],
       ),
     );
   }
 }
 
 /// One row: the card's text (or file names when there's no text), a play
-/// button for each side, its history strip and when it's next due.
+/// button for each side, its history strip, when it's next due, and its ⋮
+/// menu. Greyed out if it's marked "I know this".
 class _CardTile extends StatelessWidget {
   const _CardTile({
     required this.card,
     required this.history,
+    required this.answered,
     required this.dueLabel,
     required this.onPlay,
+    required this.onChoose,
   });
 
   final VocabCard card;
@@ -241,16 +334,21 @@ class _CardTile extends StatelessWidget {
   /// The card's ratings, oldest first (empty if never graded).
   final List<int> history;
 
+  /// Whether you've answered it in a session.
+  final bool answered;
+
   /// When the card is next due, e.g. "new", "due now", "in 3 days".
   final String dueLabel;
   final void Function(String relativePath) onPlay;
+  final void Function(_CardChoice) onChoose;
 
   @override
   Widget build(BuildContext context) {
     final prompt = card.promptText ?? p.basename(card.promptAudioPath);
     final answer = card.answerText ?? p.basename(card.answerAudioPath);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+    final playable = card.hasAudio;
+    final row = Padding(
+      padding: const EdgeInsets.only(left: 12, top: 4, bottom: 4),
       child: Row(
         children: [
           Expanded(
@@ -258,10 +356,12 @@ class _CardTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _Side(
-                    label: prompt, onPlay: () => onPlay(card.promptAudioPath)),
+                  label: prompt,
+                  onPlay: playable ? () => onPlay(card.promptAudioPath) : null,
+                ),
                 _Side(
                   label: answer,
-                  onPlay: () => onPlay(card.answerAudioPath),
+                  onPlay: playable ? () => onPlay(card.answerAudioPath) : null,
                   muted: true,
                 ),
               ],
@@ -275,8 +375,40 @@ class _CardTile extends StatelessWidget {
               Text(dueLabel, style: Theme.of(context).textTheme.labelSmall),
             ],
           ),
+          _menu(context),
         ],
       ),
+    );
+    return card.isKnown ? Opacity(opacity: 0.45, child: row) : row;
+  }
+
+  Widget _menu(BuildContext context) {
+    final mark = card.mark;
+    PopupMenuItem<_CardChoice> item(_CardChoice choice, String label,
+            {bool checked = false}) =>
+        CheckedPopupMenuItem(value: choice, checked: checked, child: Text(label));
+    return PopupMenuButton<_CardChoice>(
+      tooltip: 'Mark or delete',
+      onSelected: onChoose,
+      itemBuilder: (_) => [
+        if (answered) ...[
+          // FSRS has your answers for it: only stop or restart drilling it.
+          if (mark == CardMark.known)
+            item(_CardChoice.drillAgain, 'Drill it again')
+          else
+            item(_CardChoice.known, 'I know this: stop drilling it'),
+        ] else ...[
+          item(_CardChoice.known, 'I know this', checked: mark == CardMark.known),
+          item(_CardChoice.practise, 'Practise this',
+              checked: mark == CardMark.practise),
+          item(_CardChoice.dontKnow, 'Don\'t know', checked: mark == null),
+        ],
+        const PopupMenuDivider(),
+        const PopupMenuItem(
+          value: _CardChoice.delete,
+          child: Text('Delete card'),
+        ),
+      ],
     );
   }
 }
@@ -326,7 +458,9 @@ class _Side extends StatelessWidget {
   const _Side({required this.label, required this.onPlay, this.muted = false});
 
   final String label;
-  final VoidCallback onPlay;
+
+  /// Null while the card has no audio.
+  final VoidCallback? onPlay;
   final bool muted;
 
   @override

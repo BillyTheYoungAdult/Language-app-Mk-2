@@ -1,5 +1,5 @@
-// The AI app: the plain app plus the AI add-on (lib/ai/). Built with the
-// "ai" flavor and the API keys:
+// The AI app: the plain app plus the AI add-on (lib/ai/: everything that uses
+// Claude). Built with the "ai" flavor and the API keys:
 //   flutter run --flavor ai -t lib/main_ai.dart --dart-define-from-file=ai_keys.json
 // (or "Vocab Trainer AI (dev)" in VS Code's Run menu).
 

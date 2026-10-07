@@ -4,6 +4,7 @@
 // takes, to be recalibrated from real usage (every reply reports what it
 // used; see claude_api.dart).
 
+import '../../speech/audio_estimate.dart';
 import 'course_overview.dart';
 import 'effort.dart';
 
@@ -47,11 +48,6 @@ class CourseEstimate {
   static const _tokensPerCardHigh = 40;
   static const _thinkingTokens = {'low': 500, 'medium': 2000, 'high': 5000};
 
-  /// Text-to-speech: about 35 characters per card (prompt and answer).
-  static const _charactersPerCard = 35;
-  static const _freeTierCharacters = 500000;
-  static const _clipsPerMinute = 20;
-
   /// [knownWords]: cards already in the app in this language (each deck's
   /// request lists them, so Claude avoids repeats).
   factory CourseEstimate.of({
@@ -63,12 +59,12 @@ class CourseEstimate {
     final choice = effort.words;
     final model = choice.model;
     final thinking = _thinkingTokens[choice.effort] ?? 2000;
-    // The part of every deck's request that's the same (rules, course
-    // description, your words): full price the first time, then read back
-    // from the cache when decks are written one after another.
+    // The part of every deck's request that's the same (rules, the course's
+    // brief, your words): full price the first time, then read back from
+    // the cache when decks are written one after another.
     final shared =
         _rulesTokens +
-        overview.description.length ~/ 4 +
+        overview.brief.length ~/ 4 +
         knownWords * _tokensPerKnownWord;
     double dollars(int input, int cached, int output) =>
         (input * model.input +
@@ -98,25 +94,15 @@ class CourseEstimate {
         }(),
     ];
 
-    final cards = overview.plannedWords;
+    final (:minutes, :share) = audioEstimate(overview.plannedWords);
     return CourseEstimate(
       planningSoFar: planningSoFar,
       decks: decks,
-      audioMinutes: (cards * 2 / _clipsPerMinute).ceil(),
-      audioShareOfFreeTier: cards * _charactersPerCard / _freeTierCharacters,
+      audioMinutes: minutes,
+      audioShareOfFreeTier: share,
     );
   }
 }
-
-/// Making audio for [cards] cards on Azure's free tier: roughly how many
-/// minutes, and what share of the monthly allowance (0 to 1).
-({int minutes, double share}) audioEstimate(int cards) => (
-  minutes: (cards * 2 / CourseEstimate._clipsPerMinute).ceil(),
-  share:
-      cards *
-      CourseEstimate._charactersPerCard /
-      CourseEstimate._freeTierCharacters,
-);
 
 /// US dollars for showing: "$0.12", or "under $0.01".
 String formatDollars(double dollars) =>
